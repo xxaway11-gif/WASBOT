@@ -13,14 +13,14 @@ interface OverviewPanelProps {
 }
 
 const QUICK_COMMANDS = [
-  'menu',
-  'start snake',
-  'm group',
-  'm convert',
-  '.calc 24*7+12',
-  '.fancy WASBOT',
-  'flip',
-  'ai hello',
+  '.alive',
+  '.menu',
+  '.help',
+  '.list',
+  '.mp snake',
+  '.enter',
+  '.vv',
+  '.viewdelettext',
 ];
 
 export const OverviewPanel: React.FC<OverviewPanelProps> = ({

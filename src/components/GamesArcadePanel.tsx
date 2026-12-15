@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { GAMES_CATALOG, GAME_CATEGORIES, type GameDefinition } from '../../shared/gamesCatalog';
+import type { MultiplayerRoomPublic } from '../types/wasbot';
 import { GameStage } from '../games/GameStage';
-import { Play, Search } from 'lucide-react';
+import { Box, Play, Search, Users } from 'lucide-react';
 
 interface GamesArcadePanelProps {
   prefix: string;
+  multiplayerRooms: MultiplayerRoomPublic[];
+  onRefreshRooms: () => Promise<void>;
 }
 
 const STORAGE_KEY = 'wasbot_arcade_scores';
@@ -18,10 +21,16 @@ function loadBestScores(): Record<string, number> {
   }
 }
 
-export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({ prefix }) => {
+export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({
+  prefix,
+  multiplayerRooms,
+  onRefreshRooms,
+}) => {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>('All');
   const [activeGame, setActiveGame] = useState<GameDefinition | null>(null);
+  const [initialStageMode, setInitialStageMode] = useState<'3d' | '2d' | 'multiplayer'>('3d');
+  const [initialRoom, setInitialRoom] = useState<MultiplayerRoomPublic | null>(null);
   const [bestScores, setBestScores] = useState<Record<string, number>>(loadBestScores);
   const [bannerFailed, setBannerFailed] = useState(false);
 
@@ -53,14 +62,27 @@ export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({ prefix }) =>
     });
   }, [category, search]);
 
+  const launchGame = (game: GameDefinition, mode: '3d' | '2d' | 'multiplayer', room: MultiplayerRoomPublic | null = null) => {
+    setInitialStageMode(mode);
+    setInitialRoom(room);
+    setActiveGame(game);
+  };
+
   if (activeGame) {
     return (
       <GameStage
         game={activeGame}
         bestScore={bestScores[activeGame.slug] || 0}
         onSaveBestScore={saveBestScore}
-        onBack={() => setActiveGame(null)}
+        onBack={() => {
+          setActiveGame(null);
+          setInitialRoom(null);
+        }}
         prefix={prefix}
+        initialMode={initialStageMode}
+        initialRoom={initialRoom}
+        multiplayerRooms={multiplayerRooms}
+        onRefreshRooms={onRefreshRooms}
       />
     );
   }
@@ -82,27 +104,80 @@ export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({ prefix }) =>
         <div className="relative z-10 p-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4 w-full">
           <div>
             <div className="text-xs font-medium text-emerald-400">
-              {GAMES_CATALOG.length} Playable Browser & WhatsApp Games
+              {GAMES_CATALOG.length} Interactive 3D &amp; Unlimited Multiplayer Games
             </div>
             <h1 className="text-2xl sm:text-3xl font-display font-bold text-white mt-1">
-              WASBOT.io Game Arcade
+              WASBOT.io 3D Game Arcade
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-xl">
-              Every title launches an interactive engine right here or directly inside WhatsApp chats via <code className="font-mono text-emerald-300">{prefix}start &lt;slug&gt;</code>.
+              Play in 3D here or start unlimited WhatsApp multiplayer via{' '}
+              <code className="font-mono text-emerald-300">{prefix}mp &lt;game&gt;</code> with a 40s{' '}
+              <code className="font-mono text-emerald-300">{prefix}enter</code> countdown.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              const randomGame = GAMES_CATALOG[Math.floor(Math.random() * GAMES_CATALOG.length)];
-              setActiveGame(randomGame);
-            }}
-            className="px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap self-start sm:self-end"
-          >
-            Launch Random Game
-          </button>
+          <div className="flex flex-wrap gap-2 self-start sm:self-end">
+            <button
+              type="button"
+              onClick={() => {
+                const randomGame = GAMES_CATALOG[Math.floor(Math.random() * GAMES_CATALOG.length)];
+                launchGame(randomGame, '3d');
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Box className="w-3.5 h-3.5" />
+              Play Random 3D Game
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const randomGame = GAMES_CATALOG[Math.floor(Math.random() * GAMES_CATALOG.length)];
+                launchGame(randomGame, 'multiplayer');
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-3.5 h-3.5" />
+              New Multiplayer Lobby
+            </button>
+          </div>
         </div>
       </div>
+
+      {/* Live Unlimited Multiplayer Lobbies */}
+      {multiplayerRooms.length > 0 && (
+        <div className="p-4 rounded-xl border border-indigo-500/30 bg-indigo-500/5 flex flex-col gap-3">
+          <div className="text-xs font-semibold text-indigo-400">
+            Active Multiplayer Rooms ({multiplayerRooms.length})
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {multiplayerRooms.map((room) => {
+              const g = GAMES_CATALOG.find((item) => item.slug === room.gameSlug) || GAMES_CATALOG[0];
+              return (
+                <div
+                  key={room.roomId}
+                  className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-3"
+                >
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {room.gameTitle}
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">
+                      Host: {room.hostName} · {room.players.length} players (∞) ·{' '}
+                      {room.status === 'lobby' ? `${room.countdownSeconds}s countdown` : 'Live'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => launchGame(g, 'multiplayer', room)}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer shrink-0"
+                  >
+                    .enter Room
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -162,7 +237,7 @@ export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({ prefix }) =>
                     <span aria-hidden="true">·</span>
                     <span>{game.category}</span>
                     <span aria-hidden="true">·</span>
-                    <span>{game.difficulty}</span>
+                    <span>3D + MP</span>
                   </div>
                   <h3 className="mt-1.5 text-base font-display font-bold text-slate-900 dark:text-white">
                     {game.title}
@@ -174,16 +249,27 @@ export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({ prefix }) =>
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                   <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                    {best > 0 ? `Best: ${best}` : `${prefix}start ${game.slug}`}
+                    {best > 0 ? `Best: ${best}` : `${prefix}mp ${game.slug}`}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setActiveGame(game)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-                  >
-                    <Play className="w-3 h-3" />
-                    Play
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => launchGame(game, 'multiplayer')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-500/40 text-indigo-500 hover:bg-indigo-500/10 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                      title="Start Unlimited Multiplayer (40s .enter countdown)"
+                    >
+                      <Users className="w-3 h-3" />
+                      MP
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => launchGame(game, '3d')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Play className="w-3 h-3" />
+                      Play 3D
+                    </button>
+                  </div>
                 </div>
               </div>
             );

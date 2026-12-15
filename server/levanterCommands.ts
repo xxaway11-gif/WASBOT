@@ -180,26 +180,38 @@ export function renderLevanterMenu(prefix: string, filterArg: string): string {
   const q = filterArg.trim().toLowerCase();
 
   if (!q) {
-    return `*WASBOT.io Full Menu (${ALL_CAPABILITIES.length.toLocaleString()}+ Commands)*
-Simple typing: use \`${prefix}\`, \`!\`, \`/\`, or skip prefix for quick commands!
+    return `🚀 *WASBOT.io FULL MENU (${ALL_CAPABILITIES.length.toLocaleString()}+ Commands)*
+_Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 
-*1. Quick Commands (Easy Type)*
-• \`menu\` / \`m\` — Open this menu
-• \`start\` / \`s\` — Play any of ${GAMES_CATALOG.length} games in chat
-• \`ai <text>\` / \`g <text>\` — Ask Gemini AI
-• \`trt <lang> <text>\` — Translate anything
-• \`ping\` / \`alive\` — Bot latency & Render keep-alive
+⚡ *1. Core Bot & Status*
+• \`${prefix}alive\` — Bot status, RAM, uptime & Keep-Alive
+• \`${prefix}list\` — Active modules & command directory
+• \`${prefix}help\` — Quick command & multiplayer guide
+• \`${prefix}afk <reason|off>\` — Away auto-responder
 
-*2. Browse All Categories*
+🎮 *2. 3D & Unlimited Multiplayer Games (${GAMES_CATALOG.length})*
+• \`${prefix}start <game>\` — Play Solo vs Bot (Emoji + 3D)
+• \`${prefix}mp <game>\` — *Unlimited Multiplayer* (40s \`${prefix}enter\` countdown)
+• \`${prefix}enter\` — Join active multiplayer lobby
+• \`${prefix}games\` — Browse all ${GAMES_CATALOG.length} games
+
+🛡️ *3. Privacy, Moderation & Broadcast*
+• \`${prefix}vv\` / \`${prefix}antivv\` — Unwrap or auto-save View-Once media
+• \`${prefix}antiviewdelettext\` — Capture deleted texts automatically
+• \`${prefix}viewdelettext\` / \`${prefix}restoredelettext\` — View or restore deleted texts
+• \`${prefix}block\` / \`${prefix}unblock\` · \`${prefix}getjids\`
+• \`${prefix}broadcast\` / \`${prefix}forward\` · \`${prefix}setabout\` / \`${prefix}setstatus\`
+
+📂 *4. Browse All Categories*
 • \`${prefix}m ai\` — Gemini AI tools & 220 specialists
 • \`${prefix}m group\` — Levanter Admin & Anti-Spam
-• \`${prefix}m games\` — 108 Playable Chat Games
+• \`${prefix}m games\` — ${GAMES_CATALOG.length} Playable Chat & 3D Games
 • \`${prefix}m tools\` — 150 Text Styles & Encoders
 • \`${prefix}m convert\` — 180 Unit & Math Calculators
-• \`${prefix}m fun\` — 280+ Jokes, Dice, 8-Ball & Social
+• \`${prefix}m fun\` — Jokes, Dice, 8-Ball & Social
 • \`${prefix}m util\` — QR, Budget, Todo, Notes, Passwords
 
-*Search 1,000+ Commands:* \`${prefix}find <word>\` or \`${prefix}all 1\``;
+🔎 *Search:* \`${prefix}find <word>\` or \`${prefix}all 1\``;
   }
 
   const aliasCat: Record<string, string> = {
@@ -225,7 +237,7 @@ Simple typing: use \`${prefix}\`, \`!\`, \`/\`, or skip prefix for quick command
       .slice(0, 22)
       .map((c) => `• \`${prefix}${c.cmd}\` — ${c.description}`)
       .join('\n');
-    return `*${targetCat}* (${matches.length} commands)\n\n${preview}${
+    return `✨ *${targetCat}* (${matches.length} commands)\n\n${preview}${
       matches.length > 22 ? `\n\n_+ ${matches.length - 22} more. Search with \`${prefix}find <word>\`._` : ''
     }`;
   }
@@ -235,7 +247,7 @@ Simple typing: use \`${prefix}\`, \`!\`, \`/\`, or skip prefix for quick command
 
 export function searchCapabilities(prefix: string, query: string): string {
   const q = query.trim().toLowerCase();
-  if (!q) return `Usage: \`${prefix}find <keyword>\` (e.g. \`${prefix}find snake\`, \`${prefix}find qr\`, \`${prefix}find kg\`).`;
+  if (!q) return `Usage: \`${prefix}find <keyword>\` (e.g. \`${prefix}find snake\`, \`${prefix}find vv\`, \`${prefix}find kg\`).`;
   const hits = ALL_CAPABILITIES.filter(
     (c) =>
       c.cmd.toLowerCase().includes(q) ||
@@ -249,7 +261,7 @@ export function searchCapabilities(prefix: string, query: string): string {
     .slice(0, 20)
     .map((c) => `• \`${prefix}${c.usage}\` — ${c.description}`)
     .join('\n');
-  return `*Found ${hits.length} commands for "${query}"*\n\n${lines}`;
+  return `🔎 *Found ${hits.length} commands for "${query}"*\n\n${lines}`;
 }
 
 export async function handleExtendedLevanterCommand(
@@ -263,18 +275,36 @@ export async function handleExtendedLevanterCommand(
   const trimmed = args.trim();
   const store = getStore(chatId);
 
-  // Menu & Directory
-  if (c === 'menu' || c === 'm' || c === 'h' || c === 'help') {
+  // Menu, Help & Directory
+  if (c === 'menu' || c === 'm') {
     return renderLevanterMenu(prefix, trimmed);
   }
-  if (c === 'all' || c === 'cmds' || c === 'list') {
+  if (c === 'help' || c === 'h') {
+    return `📘 *WASBOT.io Quick Help*
+
+1️⃣ *Simple Typing*: Start commands with \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix for \`menu\`, \`alive\`, \`start\`, \`enter\`, \`ai\`, \`flip\`, \`dice\`.
+2️⃣ *Unlimited Multiplayer Games*:
+   • Host starts: \`${prefix}mp snake\` or \`${prefix}start ttt mp\`
+   • Any number of players join within *40s*: \`${prefix}enter\`
+   • Launch early: \`${prefix}go\` · Standings: \`${prefix}players\`
+3️⃣ *Privacy & Anti-Delete*:
+   • \`${prefix}vv\` (reply view-once) · \`${prefix}antivv on|off\`
+   • \`${prefix}antiviewdelettext on|off\` · \`${prefix}viewdelettext\` · \`${prefix}restoredelettext\`
+4️⃣ *Account & Broadcast*:
+   • \`${prefix}block <num>\` · \`${prefix}unblock <num>\` · \`${prefix}getjids\`
+   • \`${prefix}broadcast <msg>\` · \`${prefix}forward <num|jid>\`
+   • \`${prefix}setabout <text>\` · \`${prefix}setstatus <text>\`
+
+Type \`${prefix}menu\` for all categories or \`${prefix}list\` for modules.`;
+  }
+  if (c === 'all' || c === 'cmds') {
     const page = Math.max(1, Number(trimmed) || 1);
     const perPage = 25;
     const start = (page - 1) * perPage;
     const slice = ALL_CAPABILITIES.slice(start, start + perPage);
     if (slice.length === 0) return `Page ${page} out of range (1-${Math.ceil(ALL_CAPABILITIES.length / perPage)}).`;
     const body = slice.map((item) => `${item.id}. \`${prefix}${item.cmd}\` (${item.category})`).join('\n');
-    return `*WASBOT.io Directory (${start + 1}-${start + slice.length} of ${ALL_CAPABILITIES.length})*\n\n${body}\n\nNext: \`${prefix}all ${page + 1}\``;
+    return `📚 *WASBOT.io Directory (${start + 1}-${start + slice.length} of ${ALL_CAPABILITIES.length})*\n\n${body}\n\nNext: \`${prefix}all ${page + 1}\``;
   }
   if (c === 'find' || c === 'f' || c === 'search') {
     return searchCapabilities(prefix, trimmed);
@@ -285,11 +315,10 @@ export async function handleExtendedLevanterCommand(
     const current = Boolean(store.groupSettings[key]);
     const next = trimmed.toLowerCase() === 'on' ? true : trimmed.toLowerCase() === 'off' ? false : !current;
     (store.groupSettings[key] as boolean) = next;
-    return `*${label}* is now *${next ? 'ON' : 'OFF'}*.`;
+    return `⚙️ *${label}* is now *${next ? 'ON' : 'OFF'}*.`;
   };
 
   if (c === 'antifake' || c === 'af') return toggleFlag('antifake', 'Anti-Fake Number');
-  if (c === 'antidelete' || c === 'ad') return toggleFlag('antidelete', 'Anti-Delete Logger');
   if (c === 'antiedit' || c === 'ae') return toggleFlag('antiedit', 'Anti-Edit Logger');
   if (c === 'antigm' || c === 'agm') return toggleFlag('antigm', 'Anti-GM Flood Guard');
   if (c === 'antispam' || c === 'asp') return toggleFlag('antispam', 'Anti-Spam Guard');

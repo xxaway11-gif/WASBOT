@@ -8,6 +8,13 @@ import { KeepAliveEngine } from './server/keepAlive.ts';
 import { WhatsAppBotManager } from './server/whatsappManager.ts';
 import { askGemini } from './server/geminiService.ts';
 import { GAMES_CATALOG, GAME_CATEGORIES } from './shared/gamesCatalog.ts';
+import {
+  listWebMultiplayerRooms,
+  createWebMultiplayerRoom,
+  joinWebMultiplayerRoom,
+  launchWebMultiplayerRoom,
+  actWebMultiplayerRoom,
+} from './server/gamesEngine.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -33,9 +40,14 @@ async function bootstrap() {
     broadcast('keepalive:update', status);
   });
 
-  const botManager = new WhatsAppBotManager((state) => {
-    broadcast('whatsapp:update', state);
-  });
+  const botManager = new WhatsAppBotManager(
+    (state) => {
+      broadcast('whatsapp:update', state);
+    },
+    (room) => {
+      broadcast('multiplayer:update', room);
+    }
+  );
 
   wss.on('connection', (ws) => {
     ws.send(
@@ -44,6 +56,7 @@ async function bootstrap() {
         payload: {
           whatsapp: botManager.getPublicState(),
           keepAlive: keepAlive.getStatus(),
+          multiplayerRooms: listWebMultiplayerRooms(),
         },
       })
     );
@@ -219,6 +232,58 @@ async function bootstrap() {
       categories: GAME_CATEGORIES,
       games: GAMES_CATALOG,
     });
+  });
+
+  // Unlimited Multiplayer Rooms (40s .enter countdown)
+  app.get('/api/multiplayer/rooms', (_req, res) => {
+    res.json({ ok: true, rooms: listWebMultiplayerRooms() });
+  });
+
+  app.post('/api/multiplayer/create', (req, res) => {
+    try {
+      const gameSlug = typeof req.body?.gameSlug === 'string' ? req.body.gameSlug : 'ttt-classic';
+      const hostName = typeof req.body?.hostName === 'string' ? req.body.hostName : 'Host';
+      const mode = req.body?.mode === 'solo' ? 'solo' : 'multiplayer';
+      const room = createWebMultiplayerRoom(gameSlug, hostName, mode);
+      res.json({ ok: true, room });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to create room' });
+    }
+  });
+
+  app.post('/api/multiplayer/enter', (req, res) => {
+    try {
+      const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+      const playerId = typeof req.body?.playerId === 'string' ? req.body.playerId : `web-${Date.now()}`;
+      const playerName = typeof req.body?.playerName === 'string' ? req.body.playerName : 'Player';
+      const room = joinWebMultiplayerRoom(roomId, playerId, playerName);
+      res.json({ ok: true, room });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to enter room' });
+    }
+  });
+
+  app.post('/api/multiplayer/go', (req, res) => {
+    try {
+      const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+      const room = launchWebMultiplayerRoom(roomId);
+      res.json({ ok: true, room });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to launch room' });
+    }
+  });
+
+  app.post('/api/multiplayer/move', (req, res) => {
+    try {
+      const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+      const playerId = typeof req.body?.playerId === 'string' ? req.body.playerId : 'player';
+      const playerName = typeof req.body?.playerName === 'string' ? req.body.playerName : 'Player';
+      const move = typeof req.body?.move === 'string' ? req.body.move : '';
+      const result = actWebMultiplayerRoom(roomId, playerId, playerName, move);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Move failed' });
+    }
   });
 
   // Frontend Vite / Static Serving

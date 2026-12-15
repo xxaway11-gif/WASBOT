@@ -2,6 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import type {
   ActiveTab,
   KeepAliveStatus,
+  MultiplayerRoomPublic,
   SystemMetrics,
   WhatsAppPublicState,
 } from './types/wasbot';
@@ -66,6 +67,7 @@ export default function App() {
   const [whatsapp, setWhatsapp] = useState<WhatsAppPublicState>(INITIAL_WHATSAPP);
   const [keepAlive, setKeepAlive] = useState<KeepAliveStatus>(INITIAL_KEEPALIVE);
   const [system, setSystem] = useState<SystemMetrics>(INITIAL_SYSTEM);
+  const [multiplayerRooms, setMultiplayerRooms] = useState<MultiplayerRoomPublic[]>([]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -105,13 +107,28 @@ export default function App() {
         try {
           const msg = JSON.parse(String(evt.data)) as { event: string; payload: unknown };
           if (msg.event === 'init') {
-            const p = msg.payload as { whatsapp: WhatsAppPublicState; keepAlive: KeepAliveStatus };
+            const p = msg.payload as {
+              whatsapp: WhatsAppPublicState;
+              keepAlive: KeepAliveStatus;
+              multiplayerRooms?: MultiplayerRoomPublic[];
+            };
             setWhatsapp(p.whatsapp);
             setKeepAlive(p.keepAlive);
+            if (Array.isArray(p.multiplayerRooms)) {
+              setMultiplayerRooms(p.multiplayerRooms);
+            }
           } else if (msg.event === 'whatsapp:update') {
             setWhatsapp(msg.payload as WhatsAppPublicState);
           } else if (msg.event === 'keepalive:update') {
             setKeepAlive(msg.payload as KeepAliveStatus);
+          } else if (msg.event === 'multiplayer:update') {
+            const updated = msg.payload as MultiplayerRoomPublic;
+            setMultiplayerRooms((prev) => {
+              const exists = prev.some((r) => r.roomId === updated.roomId);
+              return exists
+                ? prev.map((r) => (r.roomId === updated.roomId ? updated : r))
+                : [updated, ...prev];
+            });
           }
         } catch {
           // Ignore malformed frame
@@ -358,7 +375,21 @@ export default function App() {
               onRestoreSession={handleRestoreSession}
             />
           )}
-          {activeTab === 'games' && <GamesArcadePanel prefix={whatsapp.prefix} />}
+          {activeTab === 'games' && (
+            <GamesArcadePanel
+              prefix={whatsapp.prefix}
+              multiplayerRooms={multiplayerRooms}
+              onRefreshRooms={async () => {
+                try {
+                  const res = await fetch('/api/multiplayer/rooms');
+                  const data = (await res.json()) as { rooms?: MultiplayerRoomPublic[] };
+                  if (Array.isArray(data.rooms)) setMultiplayerRooms(data.rooms);
+                } catch {
+                  // Ignore transient network errors
+                }
+              }}
+            />
+          )}
           {activeTab === 'gemini' && (
             <GeminiBotPanel whatsapp={whatsapp} onUpdateSettings={handleUpdateSettings} />
           )}

@@ -21,22 +21,34 @@ export interface BotCapability {
 
 const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   // Bot & Keep-Alive
-  { cmd: 'menu', aliases: ['m', 'h', 'help'], category: 'Bot & Keep-Alive', usage: 'menu [category]', description: 'Open main Levanter command menu or filter by category (ai, group, games, tools, convert, fun).' },
-  { cmd: 'all', aliases: ['cmds', 'list'], category: 'Bot & Keep-Alive', usage: 'all [page]', description: 'Browse the full 1,000+ command index in pages.' },
-  { cmd: 'find', aliases: ['f', 'search'], category: 'Bot & Keep-Alive', usage: 'find <keyword>', description: 'Search across all 1,000+ bot commands and games.' },
+  { cmd: 'menu', aliases: ['m'], category: 'Bot & Keep-Alive', usage: 'menu [category]', description: 'Open main Levanter command menu or filter by category (ai, group, games, tools, convert, fun).' },
+  { cmd: 'help', aliases: ['h'], category: 'Bot & Keep-Alive', usage: 'help', description: 'Quick guide for easy commands, 3D multiplayer (.mp / .enter), and AI.' },
+  { cmd: 'list', aliases: ['all', 'cmds'], category: 'Bot & Keep-Alive', usage: 'list [page]', description: 'List all active modules and browse the 1,030+ command directory.' },
+  { cmd: 'find', aliases: ['f', 'search'], category: 'Bot & Keep-Alive', usage: 'find <keyword>', description: 'Search across all 1,030+ bot commands and 3D games.' },
   { cmd: 'ping', aliases: ['p'], category: 'Bot & Keep-Alive', usage: 'ping', description: 'Check live bot response latency and memory usage.' },
   { cmd: 'alive', aliases: ['a', 'status'], category: 'Bot & Keep-Alive', usage: 'alive', description: 'Show uptime, RAM footprint, active plugins, and Render keep-alive state.' },
   { cmd: 'vars', aliases: ['env', 'config'], category: 'Bot & Keep-Alive', usage: 'vars', description: 'Inspect current bot prefix, access mode, and runtime variables.' },
-  { cmd: 'setprefix', aliases: ['prefix'], category: 'Bot & Keep-Alive', usage: 'setprefix <char>', description: 'Change command prefix (also accepts . ! / and prefix-free shortcuts).' },
+  { cmd: 'setprefix', aliases: ['prefix'], category: 'Bot & Keep-Alive', usage: 'setprefix <char>', description: 'Change command prefix (also accepts . ! / # and prefix-free shortcuts).' },
   { cmd: 'mode', aliases: ['setmode'], category: 'Bot & Keep-Alive', usage: 'mode public|private', description: 'Switch bot between public chats and owner-only private mode.' },
   { cmd: 'uptime', aliases: ['up'], category: 'Bot & Keep-Alive', usage: 'uptime', description: 'Display exact server uptime since last deploy or wake.' },
   { cmd: 'keepalive', aliases: ['ka', 'awake'], category: 'Bot & Keep-Alive', usage: 'keepalive', description: 'Check Render anti-sleep heartbeat schedule and last ping status.' },
   { cmd: 'backup', aliases: ['session'], category: 'Bot & Keep-Alive', usage: 'backup', description: 'Show how to export portable WASBOT~ session credentials.' },
 
-  // Levanter Group & Admin
+  // Levanter Group, Account & Privacy Control
+  { cmd: 'block', aliases: ['blk'], category: 'Levanter Group & Admin', usage: 'block <number|reply>', description: 'Block a WhatsApp contact by phone number or replied message.' },
+  { cmd: 'unblock', aliases: ['unblk'], category: 'Levanter Group & Admin', usage: 'unblock <number|reply>', description: 'Unblock a WhatsApp contact by phone number or replied message.' },
+  { cmd: 'broadcast', aliases: ['bc'], category: 'Levanter Group & Admin', usage: 'broadcast <message>', description: 'Broadcast an announcement to all known active chats & groups.' },
+  { cmd: 'forward', aliases: ['fwd'], category: 'Levanter Group & Admin', usage: 'forward <number|jid> [text]', description: 'Forward a replied message or text directly to any JID or number.' },
+  { cmd: 'getjids', aliases: ['jids', 'listjids'], category: 'Levanter Group & Admin', usage: 'getjids', description: 'Fetch and list all active WhatsApp group and chat JIDs.' },
+  { cmd: 'setabout', aliases: ['setbio', 'bio2'], category: 'Levanter Group & Admin', usage: 'setabout <text>', description: 'Update your WhatsApp profile About / Bio text.' },
+  { cmd: 'setstatus', aliases: ['statusset', 'story'], category: 'Levanter Group & Admin', usage: 'setstatus <text>', description: 'Post a WhatsApp Status text update to status@broadcast.' },
+  { cmd: 'vv', aliases: ['viewonce'], category: 'Levanter Group & Admin', usage: 'vv (reply view-once)', description: 'Unwrap and re-send a replied View-Once photo, video, or audio.' },
+  { cmd: 'antivv', aliases: ['antiviewonce'], category: 'Levanter Group & Admin', usage: 'antivv on|off', description: 'Auto-capture incoming View-Once media and forward it safely.' },
+  { cmd: 'antiviewdelettext', aliases: ['antiviewdeletedtext', 'antidelete'], category: 'Levanter Group & Admin', usage: 'antiviewdelettext on|off', description: 'Capture deleted/revoked WhatsApp text messages automatically.' },
+  { cmd: 'viewdelettext', aliases: ['viewdeletedtext', 'viewdelete'], category: 'Levanter Group & Admin', usage: 'viewdelettext', description: 'Inspect captured deleted text messages with sender & time.' },
+  { cmd: 'restoredelettext', aliases: ['restoredeletedtext', 'restoredelete'], category: 'Levanter Group & Admin', usage: 'restoredelettext [#|last]', description: 'Restore and repost a captured deleted text message back to chat.' },
   { cmd: 'antilink', aliases: ['al'], category: 'Levanter Group & Admin', usage: 'antilink on|off', description: 'Block unauthorized WhatsApp group invite and spam links.' },
   { cmd: 'antifake', aliases: ['af'], category: 'Levanter Group & Admin', usage: 'antifake on|off', description: 'Flag or restrict suspicious foreign country codes in groups.' },
-  { cmd: 'antidelete', aliases: ['ad'], category: 'Levanter Group & Admin', usage: 'antidelete on|off', description: 'Capture and log deleted messages before they disappear.' },
   { cmd: 'antiedit', aliases: ['ae'], category: 'Levanter Group & Admin', usage: 'antiedit on|off', description: 'Detect and record edited message revisions.' },
   { cmd: 'antiwords', aliases: ['aw'], category: 'Levanter Group & Admin', usage: 'antiwords on|off|add <word>', description: 'Filter banned words automatically in group chats.' },
   { cmd: 'antigm', aliases: ['agm'], category: 'Levanter Group & Admin', usage: 'antigm on|off', description: 'Block unsolicited spam good-morning forward floods.' },
@@ -82,13 +94,17 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'profile', aliases: ['me'], category: 'Utilities & Productivity', usage: 'profile', description: 'View your bot session profile and active stats.' },
   { cmd: 'clear', aliases: ['cls'], category: 'Utilities & Productivity', usage: 'clear', description: 'Clear active chat game or temporary session state.' },
 
-  // Quick Game Shortcuts
-  { cmd: 'start', aliases: ['s', 'play'], category: 'Games & Arcade', usage: 'start <name|slug|#>', description: 'Start any of the 108 playable games directly in WhatsApp.' },
-  { cmd: 'games', aliases: ['glist', 'arcade'], category: 'Games & Arcade', usage: 'games [search]', description: 'Browse or search all 108 playable games.' },
-  { cmd: 'stop', aliases: ['x', 'quit', 'end'], category: 'Games & Arcade', usage: 'stop', description: 'Stop the currently running game in this chat.' },
+  // Quick Game & Unlimited Multiplayer Shortcuts
+  { cmd: 'start', aliases: ['s', 'play'], category: 'Games & Arcade', usage: 'start <name|slug|#> [mp]', description: 'Start any of 108 games solo vs bot or add "mp" for unlimited multiplayer.' },
+  { cmd: 'mp', aliases: ['multi', 'lobby'], category: 'Games & Arcade', usage: 'mp <name|slug|#>', description: 'Start an unlimited-player multiplayer lobby with a 40s .enter countdown.' },
+  { cmd: 'enter', aliases: ['join'], category: 'Games & Arcade', usage: 'enter', description: 'Join an open multiplayer lobby during the 40-second countdown.' },
+  { cmd: 'go', aliases: ['begin'], category: 'Games & Arcade', usage: 'go', description: 'Start an open multiplayer lobby immediately without waiting for the timer.' },
+  { cmd: 'players', aliases: ['scores', 'lb'], category: 'Games & Arcade', usage: 'players', description: 'Show all players and live scores in the active multiplayer game.' },
+  { cmd: 'games', aliases: ['glist', 'arcade'], category: 'Games & Arcade', usage: 'games [search]', description: 'Browse or search all 108 playable 3D & emoji chat games.' },
+  { cmd: 'stop', aliases: ['x', 'quit', 'end'], category: 'Games & Arcade', usage: 'stop', description: 'Stop the currently running game or multiplayer lobby in this chat.' },
   { cmd: 'move', aliases: ['mv'], category: 'Games & Arcade', usage: 'move <input>', description: 'Submit a move (or simply reply without prefix).' },
-  { cmd: 'wcg', aliases: ['wordchain'], category: 'Games & Arcade', usage: 'wcg [word]', description: 'Play Word Chain Game in chat.' },
-  { cmd: 'guess', aliases: ['num'], category: 'Games & Arcade', usage: 'guess [1-100]', description: 'Play 1-100 Number Guessing game.' },
+  { cmd: 'wcg', aliases: ['wordchain'], category: 'Games & Arcade', usage: 'wcg [word] [mp]', description: 'Play Word Chain Game solo or unlimited multiplayer.' },
+  { cmd: 'guess', aliases: ['num'], category: 'Games & Arcade', usage: 'guess [1-100|mp]', description: 'Play 1-100 Number Guessing solo or unlimited multiplayer.' },
 ];
 
 // 150 Text Encoders, Ciphers & Unicode Styles

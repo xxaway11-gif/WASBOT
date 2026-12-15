@@ -73,4 +73,29 @@ export interface SystemMetrics {
   gamesCount: number;
 }
 
+export interface MultiplayerPlayer {
+  id: string;
+  name: string;
+  score: number;
+  symbol: string;
+}
+
+export interface MultiplayerRoomPublic {
+  roomId: string;
+  chatId: string;
+  gameSlug: string;
+  gameTitle: string;
+  engine: string;
+  hostName: string;
+  status: 'lobby' | 'playing' | 'finished';
+  mode: 'multiplayer' | 'solo';
+  maxPlayers: null;
+  players: MultiplayerPlayer[];
+  expiresAt: number | null;
+  countdownSeconds: number;
+  turnIndex: number;
+  boardSummary: string;
+  lastMessage: string;
+}
+
 export type ActiveTab = 'overview' | 'connect' | 'games' | 'gemini' | 'keepalive';
