@@ -10,7 +10,11 @@ export type GameEngineType =
   | 'minesweeper'
   | 'rps'
   | 'simon'
-  | 'reaction';
+  | 'reaction'
+  | 'football'
+  | 'dicecasino'
+  | 'wordcross'
+  | 'spelling';
 
 export type GameCategory =
   | 'Board & Strategy'
@@ -18,7 +22,8 @@ export type GameCategory =
   | 'Trivia & Quiz'
   | 'Math & Logic'
   | 'Memory & Pattern'
-  | 'Arcade & Reflex';
+  | 'Arcade & Reflex'
+  | 'Sports & Casino';
 
 export interface GameDefinition {
   id: number;
@@ -132,6 +137,9 @@ const ENGINE_GROUPS: Array<{
       { slug: 'snake-tactical', title: 'Slow Precision', difficulty: 'Easy', description: 'Deliberate pacing to fill the entire grid.', variantConfig: { speedMs: 170, wrap: false, grid: 14 } },
       { slug: 'snake-overdrive', title: 'Overdrive Adder', difficulty: 'Hard', description: 'Tight 14x14 chamber at breakneck tick speed.', variantConfig: { speedMs: 80, wrap: false, grid: 14 } },
       { slug: 'snake-emerald', title: 'Emerald Loop', difficulty: 'Medium', description: 'Balanced standard arena for high score chases.', variantConfig: { speedMs: 115, wrap: false, grid: 18 } },
+      { slug: 'snake-snack', title: 'Snack Game Dash', difficulty: 'Easy', description: 'Gobble burgers, pizzas, and snacks with 30s quick-play energy.', variantConfig: { speedMs: 120, wrap: true, grid: 12, snackMode: true } },
+      { slug: 'snake-nigerian-feast', title: 'Naija Snack Feast', difficulty: 'Medium', description: 'Catch smoky jollof, suya, and puff-puff snacks across the 3D arena.', variantConfig: { speedMs: 105, wrap: true, grid: 14, snackMode: true, theme: 'naija' } },
+      { slug: 'snake-burger-rush', title: 'Midnight Snack Rush', difficulty: 'Hard', description: 'Turbo snack chase through warp walls in 30s rounds.', variantConfig: { speedMs: 85, wrap: true, grid: 12, snackMode: true } },
     ],
   },
   {
@@ -224,6 +232,46 @@ const ENGINE_GROUPS: Array<{
       { slug: 'react-timing', title: 'Precision Bar Stop', difficulty: 'Medium', description: 'Stop the oscillating marker inside the target zone.', variantConfig: { mode: 'timing', rounds: 5 } },
     ],
   },
+  {
+    engine: 'football',
+    category: 'Sports & Casino',
+    variants: [
+      { slug: 'football-striker', title: '3D Striker Penalty', difficulty: 'Easy', description: 'Aim left, center, or top corners past a diving 3D goalkeeper in 30s.', variantConfig: { rounds: 5, keeperSkill: 0.45 } },
+      { slug: 'football-worldcup', title: 'World Cup Shootout', difficulty: 'Medium', description: 'Five high-stakes penalty kicks under bright 3D stadium floodlights.', variantConfig: { rounds: 5, keeperSkill: 0.6 } },
+      { slug: 'football-sudden', title: 'Super Eagles Shootout', difficulty: 'Hard', description: 'Rapid-fire championship penalties against an elite keeper.', variantConfig: { rounds: 7, keeperSkill: 0.7 } },
+    ],
+  },
+  {
+    engine: 'dicecasino',
+    category: 'Sports & Casino',
+    variants: [
+      { slug: 'dice-casino', title: 'Dice Casino Royale', difficulty: 'Easy', description: 'Roll twin 3D dice on the emerald table: bet Low, Lucky 7, High, or Doubles.', variantConfig: { startChips: 500, minBet: 50 } },
+      { slug: 'dice-lucky7', title: 'Lucky 7 High-Roller', difficulty: 'Medium', description: 'Chase 4x payouts on Lucky 7 and 5x on Doubles before the 30s clock runs out.', variantConfig: { startChips: 1000, minBet: 100 } },
+      { slug: 'dice-doubles', title: 'VIP Doubles Table', difficulty: 'Hard', description: 'High-limit twin dice showdown playable solo or in WhatsApp multiplayer.', variantConfig: { startChips: 1500, minBet: 150 } },
+    ],
+  },
+  {
+    engine: 'wordcross',
+    category: 'Word & Language',
+    variants: [
+      { slug: 'wordcross-world', title: 'World Words Cross', difficulty: 'Medium', description: 'Intersecting 3D crossword grid featuring global & African vocabulary.', variantConfig: { lang: 'world' } },
+      { slug: 'wordcross-nigeria', title: 'Naija Words Cross', difficulty: 'Easy', description: 'Solve intersecting Yoruba, Igbo, Hausa, and Nigerian Pidgin clues.', variantConfig: { lang: 'nigeria' } },
+      { slug: 'wordcross-global', title: 'Lagos & Global Cross', difficulty: 'Medium', description: 'Fast 30s-per-turn crossword puzzle with shared intersection cubes.', variantConfig: { lang: 'world' } },
+    ],
+  },
+  {
+    engine: 'spelling',
+    category: 'Word & Language',
+    variants: [
+      { slug: 'spelling-world', title: 'World & Nigerian Spelling', difficulty: 'Easy', description: 'Spell words across ALL languages including Yoruba, Igbo, Hausa, Pidgin & global.', variantConfig: { lang: 'world' } },
+      { slug: 'spelling-yoruba', title: 'Yoruba Spelling Bee', difficulty: 'Easy', description: 'Spell authentic Yoruba words (Alafia, Imole, Adura, Amala) in 3D & WhatsApp.', variantConfig: { lang: 'yoruba' } },
+      { slug: 'spelling-igbo', title: 'Igbo Spelling Bee', difficulty: 'Easy', description: 'Spell Igbo vocabulary (Chukwu, Amara, Mmiri, Omalicha) against the 30s clock.', variantConfig: { lang: 'igbo' } },
+      { slug: 'spelling-hausa', title: 'Hausa Spelling Bee', difficulty: 'Easy', description: 'Master Hausa spellings (Lafiya, Nagode, Sarki, Kasuwa) in 3D & chat.', variantConfig: { lang: 'hausa' } },
+      { slug: 'spelling-pidgin', title: 'Nigerian Pidgin Spelling', difficulty: 'Easy', description: 'Spell iconic Naija Pidgin classics (Wahala, Jollof, Sabi, Japa, Suya).', variantConfig: { lang: 'pidgin' } },
+      { slug: 'spelling-euro', title: 'French & Spanish Spelling', difficulty: 'Medium', description: 'Spell European romance words with live 30-second countdown rounds.', variantConfig: { lang: 'french' } },
+      { slug: 'spelling-africa', title: 'Swahili & Arabic Spelling', difficulty: 'Medium', description: 'Spell Swahili and Arabic words (Asante, Safari, Salam, Habibi).', variantConfig: { lang: 'swahili' } },
+    ],
+  },
 ];
 
 export const GAMES_CATALOG: GameDefinition[] = (() => {
@@ -249,6 +297,7 @@ export const GAMES_CATALOG: GameDefinition[] = (() => {
 export const GAME_CATEGORIES: GameCategory[] = [
   'Board & Strategy',
   'Word & Language',
+  'Sports & Casino',
   'Trivia & Quiz',
   'Math & Logic',
   'Memory & Pattern',

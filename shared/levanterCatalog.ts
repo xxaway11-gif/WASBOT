@@ -35,8 +35,8 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'backup', aliases: ['session'], category: 'Bot & Keep-Alive', usage: 'backup', description: 'Show how to export portable WASBOT~ session credentials.' },
 
   // Levanter Group, Account & Privacy Control
-  { cmd: 'block', aliases: ['blk'], category: 'Levanter Group & Admin', usage: 'block <number|reply>', description: 'Block a WhatsApp contact by phone number or replied message.' },
-  { cmd: 'unblock', aliases: ['unblk'], category: 'Levanter Group & Admin', usage: 'unblock <number|reply>', description: 'Unblock a WhatsApp contact by phone number or replied message.' },
+  { cmd: 'block', aliases: ['blk'], category: 'Levanter Group & Admin', usage: 'block <number|user|(scope)> <words>', description: 'Block a WhatsApp contact/user OR block specific words (e.g. .block (world) > hello, hi).' },
+  { cmd: 'unblock', aliases: ['unblk'], category: 'Levanter Group & Admin', usage: 'unblock <number|word|clear>', description: 'Unblock a WhatsApp contact or remove blocked words from the filter.' },
   { cmd: 'broadcast', aliases: ['bc'], category: 'Levanter Group & Admin', usage: 'broadcast <message>', description: 'Broadcast an announcement to all known active chats & groups.' },
   { cmd: 'forward', aliases: ['fwd'], category: 'Levanter Group & Admin', usage: 'forward <number|jid> [text]', description: 'Forward a replied message or text directly to any JID or number.' },
   { cmd: 'getjids', aliases: ['jids', 'listjids'], category: 'Levanter Group & Admin', usage: 'getjids', description: 'Fetch and list all active WhatsApp group and chat JIDs.' },
@@ -45,8 +45,8 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'vv', aliases: ['viewonce'], category: 'Levanter Group & Admin', usage: 'vv (reply view-once)', description: 'Unwrap and re-send a replied View-Once photo, video, or audio.' },
   { cmd: 'antivv', aliases: ['antiviewonce'], category: 'Levanter Group & Admin', usage: 'antivv on|off', description: 'Auto-capture incoming View-Once media and forward it safely.' },
   { cmd: 'antiviewdelettext', aliases: ['antiviewdeletedtext', 'antidelete'], category: 'Levanter Group & Admin', usage: 'antiviewdelettext on|off', description: 'Capture deleted/revoked WhatsApp text messages automatically.' },
-  { cmd: 'viewdelettext', aliases: ['viewdeletedtext', 'viewdelete'], category: 'Levanter Group & Admin', usage: 'viewdelettext', description: 'Inspect captured deleted text messages with sender & time.' },
-  { cmd: 'restoredelettext', aliases: ['restoredeletedtext', 'restoredelete'], category: 'Levanter Group & Admin', usage: 'restoredelettext [#|last]', description: 'Restore and repost a captured deleted text message back to chat.' },
+  { cmd: 'viewdelettext', aliases: ['showdeletedchats', 'shoulddeletedtext', 'showdeletedtext', 'showdeleted', 'deletedchats', 'viewdeletedtext', 'viewdelete'], category: 'Levanter Group & Admin', usage: 'showdeletedchats', description: 'Show captured deleted WhatsApp chats & texts with sender and timestamp.' },
+  { cmd: 'restoredelettext', aliases: ['antirestordeletedchat', 'antirestoredeletedchat', 'restoredeletedtext', 'restoredelete'], category: 'Levanter Group & Admin', usage: 'restoredelettext [#|on|off]', description: 'Restore captured deleted messages or toggle automatic deleted-chat restore.' },
   { cmd: 'antilink', aliases: ['al'], category: 'Levanter Group & Admin', usage: 'antilink on|off', description: 'Block unauthorized WhatsApp group invite and spam links.' },
   { cmd: 'antifake', aliases: ['af'], category: 'Levanter Group & Admin', usage: 'antifake on|off', description: 'Flag or restrict suspicious foreign country codes in groups.' },
   { cmd: 'antiedit', aliases: ['ae'], category: 'Levanter Group & Admin', usage: 'antiedit on|off', description: 'Detect and record edited message revisions.' },
@@ -105,6 +105,11 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'move', aliases: ['mv'], category: 'Games & Arcade', usage: 'move <input>', description: 'Submit a move (or simply reply without prefix).' },
   { cmd: 'wcg', aliases: ['wordchain'], category: 'Games & Arcade', usage: 'wcg [word] [mp]', description: 'Play Word Chain Game solo or unlimited multiplayer.' },
   { cmd: 'guess', aliases: ['num'], category: 'Games & Arcade', usage: 'guess [1-100|mp]', description: 'Play 1-100 Number Guessing solo or unlimited multiplayer.' },
+  { cmd: 'snack', aliases: ['snackgame'], category: 'Games & Arcade', usage: 'snack [mp]', description: 'Play the 3D & emoji Snack Dash feast game in chat or web.' },
+  { cmd: 'football', aliases: ['soccer', 'penalty'], category: 'Games & Arcade', usage: 'football [mp]', description: 'Play 3D Penalty Shootout Football with a 30s quick-play clock.' },
+  { cmd: 'dicecasino', aliases: ['casino', 'rolldice'], category: 'Games & Arcade', usage: 'dicecasino [mp]', description: 'Play 3D Dice Casino Royale (Low, Lucky 7, High, Doubles).' },
+  { cmd: 'wordcross', aliases: ['crossword'], category: 'Games & Arcade', usage: 'wordcross [nigeria|world] [mp]', description: 'Play intersecting Words Cross across global & Nigerian languages.' },
+  { cmd: 'spelling', aliases: ['spell', 'yoruba', 'igbo', 'hausa', 'pidgin'], category: 'Games & Arcade', usage: 'spelling [language] [mp]', description: 'Play Spelling Bee in all world languages including Yoruba, Igbo, Hausa & Pidgin.' },
 ];
 
 // 150 Text Encoders, Ciphers & Unicode Styles

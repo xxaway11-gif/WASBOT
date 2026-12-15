@@ -29,6 +29,7 @@ export interface GeminiRequestOptions {
   imageBase64?: string;
   imageMimeType?: string;
   history?: Array<{ role: 'user' | 'model'; text: string }>;
+  timeoutMs?: number;
 }
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -74,20 +75,37 @@ export async function askGemini(
     options.systemInstruction?.trim() ||
     'You are WASBOT.io AI, a concise, helpful WhatsApp assistant inspired by Levanter. Format replies cleanly for messaging (short paragraphs, clear bullet points, no excessive markdown clutter).';
 
+  const timeoutMs = Math.max(2000, options.timeoutMs ?? 15000);
+  const runWithTimeout = async <T>(promise: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Gemini request timed out.')), timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   if (options.imageBase64 && options.imageMimeType) {
     const mimeType = options.imageMimeType;
     const data = options.imageBase64;
-    const response = await withRetry(() =>
-      ai.models.generateContent({
-        model: MODEL_ID,
-        contents: {
-          parts: [
-            { inlineData: { mimeType, data } },
-            { text: cleanPrompt || 'Describe this image clearly and concisely.' },
-          ],
-        },
-        config: { systemInstruction },
-      })
+    const response = await runWithTimeout(
+      withRetry(() =>
+        ai.models.generateContent({
+          model: MODEL_ID,
+          contents: {
+            parts: [
+              { inlineData: { mimeType, data } },
+              { text: cleanPrompt || 'Describe this image clearly and concisely.' },
+            ],
+          },
+          config: { systemInstruction },
+        })
+      )
     );
     return {
       text: (response.text || '').trim() || 'No response returned by Gemini.',
@@ -104,19 +122,21 @@ export async function askGemini(
         parts: [{ text: m.text }],
       })),
     });
-    const response = await withRetry(() => chat.sendMessage({ message: cleanPrompt }));
+    const response = await runWithTimeout(withRetry(() => chat.sendMessage({ message: cleanPrompt })));
     return {
       text: (response.text || '').trim() || 'No response returned by Gemini.',
       model: MODEL_ID,
     };
   }
 
-  const response = await withRetry(() =>
-    ai.models.generateContent({
-      model: MODEL_ID,
-      contents: cleanPrompt,
-      config: { systemInstruction },
-    })
+  const response = await runWithTimeout(
+    withRetry(() =>
+      ai.models.generateContent({
+        model: MODEL_ID,
+        contents: cleanPrompt,
+        config: { systemInstruction },
+      })
+    )
   );
 
   return {

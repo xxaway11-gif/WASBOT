@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import type { UserAccount } from '../types/wasbot';
+import { GAMES_CATALOG } from '../../shared/gamesCatalog';
 import { ArrowRight, Moon, Sun, UserCheck, UserPlus } from 'lucide-react';
 
 interface HeroAuthPageProps {
@@ -86,7 +87,7 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
     },
     {
       num: '03',
-      title: '108 3D & Multiplayer Games',
+      title: `${GAMES_CATALOG.length} 3D & Multiplayer Games`,
       description: 'Launch interactive 3D browser games and unlimited-player WhatsApp lobbies with 40-second .enter joins.',
     },
     {
@@ -311,7 +312,7 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
             </div>
             <div>
               <div className="text-2xl sm:text-3xl font-display font-bold text-slate-900 dark:text-white">
-                108
+                {GAMES_CATALOG.length}
               </div>
               <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Playable 3D &amp; WhatsApp chat games

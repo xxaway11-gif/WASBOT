@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import type { GameDefinition } from '../../../shared/gamesCatalog';
+import { WORLD_LANGUAGES, getWordsForLanguage, pickCrosswordForLanguage } from '../../../shared/wordPacks';
 import { sfx } from '../soundFx';
 
 interface EngineProps {
@@ -430,3 +431,359 @@ export const TriviaEngine: React.FC<EngineProps> = ({ game, onScore }) => {
     </div>
   );
 };
+
+/* ==================== 7. MULTILINGUAL SPELLING ENGINE (30s CLOCK) ==================== */
+export const SpellingEngine: React.FC<EngineProps> = ({ game, onScore }) => {
+  const initialLang = String(game.variantConfig.lang || 'world');
+  const [lang, setLang] = useState<string>(initialLang);
+  const [round, setRound] = useState(1);
+  const [score, setScore] = useState(0);
+  const [guess, setGuess] = useState('');
+  const [feedback, setFeedback] = useState<string>('Spell the word before the 30-second timer hits zero!');
+  const [secondsLeft, setSecondsLeft] = useState(30);
+
+  const pickEntry = useCallback((selectedLang: string) => {
+    const bank = getWordsForLanguage(selectedLang);
+    return bank[Math.floor(Math.random() * bank.length)];
+  }, []);
+
+  const [entry, setEntry] = useState(() => pickEntry(initialLang));
+
+  const scrambleWord = useCallback((w: string) => {
+    const chars = w.split('');
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('') === w && chars.length > 1 ? chars.reverse().join('') : chars.join('');
+  }, []);
+
+  const [scrambled, setScrambled] = useState(() => scrambleWord(entry.word));
+
+  const nextWord = useCallback(
+    (selectedLang: string) => {
+      const next = pickEntry(selectedLang);
+      setEntry(next);
+      setScrambled(scrambleWord(next.word));
+      setGuess('');
+      setSecondsLeft(30);
+    },
+    [pickEntry, scrambleWord]
+  );
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          sfx.fail();
+          setFeedback(`Time up! Word was "${entry.word}" (${entry.language}). New word loaded.`);
+          setRound((r) => r + 1);
+          const next = pickEntry(lang);
+          setEntry(next);
+          setScrambled(scrambleWord(next.word));
+          setGuess('');
+          return 30;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [entry.language, entry.word, lang, pickEntry, scrambleWord]);
+
+  const handleLangChange = (nextLang: string) => {
+    setLang(nextLang);
+    setRound(1);
+    setFeedback(`Switched language pack to ${WORLD_LANGUAGES.find((l) => l.id === nextLang)?.label || nextLang}.`);
+    nextWord(nextLang);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = guess.trim().toUpperCase().replace(/[^A-Z]/g, '');
+    if (!clean) return;
+    if (clean === entry.word) {
+      const pts = 100 + secondsLeft * 3;
+      const total = score + pts;
+      setScore(total);
+      onScore(total);
+      sfx.win();
+      setFeedback(`Correct! "${entry.word}" (${entry.language}) +${pts} pts`);
+      setRound((r) => r + 1);
+      nextWord(lang);
+    } else {
+      sfx.fail();
+      setGuess('');
+      setFeedback(`"${clean}" is not quite right — hint: starts with "${entry.word[0]}", ${entry.word.length} letters.`);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-4 w-full max-w-lg">
+      <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+        <span className="text-slate-600 dark:text-slate-300 font-semibold">
+          Round {round} · Score {score}
+        </span>
+        <span
+          className={`px-2.5 py-1 rounded-lg font-bold border ${
+            secondsLeft <= 8
+              ? 'bg-rose-500/15 border-rose-500/40 text-rose-500'
+              : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+          }`}
+        >
+          {secondsLeft}s Timeout
+        </span>
+      </div>
+
+      <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+        <div
+          className={`h-full transition-all duration-300 ${secondsLeft <= 8 ? 'bg-rose-500' : 'bg-emerald-500'}`}
+          style={{ width: `${(secondsLeft / 30) * 100}%` }}
+        />
+      </div>
+
+      <div className="w-full flex items-center justify-between gap-2">
+        <label className="text-xs font-semibold text-slate-600 dark:text-slate-300" htmlFor="spelling-lang">
+          Language:
+        </label>
+        <select
+          id="spelling-lang"
+          value={lang}
+          onChange={(e) => handleLangChange(e.target.value)}
+          className="flex-1 max-w-xs px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-900 dark:text-white"
+        >
+          {WORLD_LANGUAGES.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.label} ({l.region})
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-4 text-center space-y-2">
+        <div className="text-xs uppercase tracking-wider font-semibold text-emerald-600 dark:text-emerald-400">
+          {entry.language} · {entry.word.length} Letters
+        </div>
+        <div className="text-sm text-slate-700 dark:text-slate-200 font-medium">Clue: {entry.hint}</div>
+        <div className="flex flex-wrap justify-center gap-1.5 pt-2">
+          {scrambled.split('').map((ch, idx) => (
+            <button
+              key={`${ch}-${idx}`}
+              type="button"
+              onClick={() => setGuess((g) => g + ch)}
+              className="w-10 h-11 rounded-lg bg-white dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-700 hover:border-emerald-500 font-display font-bold text-lg text-slate-900 dark:text-white cursor-pointer"
+            >
+              {ch}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <form onSubmit={handleSubmit} className="w-full flex items-center gap-2">
+        <input
+          type="text"
+          value={guess}
+          onChange={(e) => setGuess(e.target.value.toUpperCase())}
+          placeholder="Type spelling..."
+          className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-sm font-bold tracking-widest uppercase text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+        />
+        <button
+          type="submit"
+          className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold cursor-pointer"
+        >
+          Spell
+        </button>
+        <button
+          type="button"
+          onClick={() => nextWord(lang)}
+          className="px-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+        >
+          Skip
+        </button>
+      </form>
+
+      <p className="text-xs text-center text-slate-600 dark:text-slate-400">{feedback}</p>
+    </div>
+  );
+};
+
+/* ==================== 8. MULTILINGUAL WORDS CROSS ENGINE (30s CLOCK) ==================== */
+export const WordCrossEngine: React.FC<EngineProps> = ({ game, onScore }) => {
+  const initialLang = String(game.variantConfig.lang || 'world');
+  const [lang, setLang] = useState(initialLang);
+  const [puzzle, setPuzzle] = useState(() => pickCrosswordForLanguage(initialLang));
+  const [acrossSolved, setAcrossSolved] = useState(false);
+  const [downSolved, setDownSolved] = useState(false);
+  const [acrossInput, setAcrossInput] = useState('');
+  const [downInput, setDownInput] = useState('');
+  const [score, setScore] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(30);
+  const [statusMsg, setStatusMsg] = useState('Solve both intersecting words before the 30s turn clock!');
+
+  const loadNewPuzzle = useCallback((nextLang: string) => {
+    setPuzzle(pickCrosswordForLanguage(nextLang));
+    setAcrossSolved(false);
+    setDownSolved(false);
+    setAcrossInput('');
+    setDownInput('');
+    setSecondsLeft(30);
+  }, []);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          sfx.fail();
+          setStatusMsg('30s timeout! Next intersecting Words Cross loaded.');
+          loadNewPuzzle(lang);
+          return 30;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lang, loadNewPuzzle]);
+
+  const rows = Math.max(puzzle.across.row + 1, puzzle.down.row + puzzle.down.word.length);
+  const cols = Math.max(puzzle.across.col + puzzle.across.word.length, puzzle.down.col + 1);
+
+  const checkWord = (dir: 'across' | 'down', e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = (dir === 'across' ? acrossInput : downInput).trim().toUpperCase();
+    if (!raw) return;
+    const target = dir === 'across' ? puzzle.across.word : puzzle.down.word;
+    if (raw === target) {
+      sfx.win();
+      const nextScore = score + 100 + secondsLeft * 2;
+      setScore(nextScore);
+      onScore(nextScore);
+      setSecondsLeft(30);
+      const nextAcross = dir === 'across' ? true : acrossSolved;
+      const nextDown = dir === 'down' ? true : downSolved;
+      setAcrossSolved(nextAcross);
+      setDownSolved(nextDown);
+      if (nextAcross && nextDown) {
+        setStatusMsg(`Crossword "${puzzle.title}" cleared! (+100 bonus)`);
+        setTimeout(() => loadNewPuzzle(lang), 900);
+      } else {
+        setStatusMsg(`${dir.toUpperCase()} word "${target}" unlocked!`);
+      }
+    } else {
+      sfx.fail();
+      setStatusMsg(`"${raw}" does not match ${dir.toUpperCase()} (${target.length} letters).`);
+    }
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-4 w-full max-w-lg">
+      <div className="w-full flex items-center justify-between text-xs font-mono tabular-nums">
+        <span className="font-semibold text-slate-700 dark:text-slate-200">
+          {puzzle.title} ({puzzle.language}) · Score {score}
+        </span>
+        <span className={`px-2.5 py-1 rounded-lg font-bold border ${secondsLeft <= 8 ? 'bg-rose-500/15 border-rose-500/40 text-rose-500' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'}`}>
+          {secondsLeft}s
+        </span>
+      </div>
+
+      <div className="flex items-center gap-2 w-full justify-center">
+        {(['world', 'nigeria'] as const).map((pack) => (
+          <button
+            key={pack}
+            type="button"
+            onClick={() => {
+              setLang(pack);
+              loadNewPuzzle(pack);
+              setStatusMsg(`Switched Words Cross pack to ${pack === 'nigeria' ? 'Nigerian Languages' : 'World Mix'}.`);
+            }}
+            className={`px-3 py-1 rounded-lg text-xs font-semibold border cursor-pointer ${
+              lang === pack
+                ? 'bg-emerald-600 border-emerald-600 text-white'
+                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {pack === 'nigeria' ? 'Nigeria Mix (Yoruba/Igbo/Hausa/Pidgin)' : 'World Languages Mix'}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid gap-1.5 p-3 rounded-xl bg-slate-900 border border-slate-700" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        {Array.from({ length: rows * cols }, (_, idx) => {
+          const r = Math.floor(idx / cols);
+          const c = idx % cols;
+          const onAcross = r === puzzle.across.row && c >= puzzle.across.col && c < puzzle.across.col + puzzle.across.word.length;
+          const onDown = c === puzzle.down.col && r >= puzzle.down.row && r < puzzle.down.row + puzzle.down.word.length;
+          if (!onAcross && !onDown) {
+            return <div key={idx} className="w-9 h-9 sm:w-10 sm:h-10" />;
+          }
+          const ch = onAcross
+            ? puzzle.across.word[c - puzzle.across.col]
+            : puzzle.down.word[r - puzzle.down.row];
+          const revealed = (onAcross && acrossSolved) || (onDown && downSolved);
+          const isIntersection = onAcross && onDown;
+          return (
+            <div
+              key={idx}
+              className={`w-9 h-9 sm:w-10 sm:h-10 rounded-lg border-2 font-display font-bold text-base flex items-center justify-center ${
+                revealed
+                  ? 'bg-emerald-600 border-emerald-400 text-white'
+                  : isIntersection
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                  : 'bg-slate-800 border-slate-600 text-slate-300'
+              }`}
+            >
+              {revealed ? ch : isIntersection ? '✦' : '·'}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="w-full space-y-2.5">
+        <form onSubmit={(e) => checkWord('across', e)} className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+          <div className="flex-1 text-xs text-slate-700 dark:text-slate-200">
+            <strong className="text-emerald-600 dark:text-emerald-400">ACROSS:</strong> {puzzle.across.clue}
+          </div>
+          {!acrossSolved ? (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={acrossInput}
+                onChange={(e) => setAcrossInput(e.target.value.toUpperCase())}
+                placeholder="Across..."
+                className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs uppercase text-slate-900 dark:text-white"
+              />
+              <button type="submit" className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer">
+                Check
+              </button>
+            </div>
+          ) : (
+            <span className="text-xs font-bold text-emerald-500">SOLVED ({puzzle.across.word})</span>
+          )}
+        </form>
+
+        <form onSubmit={(e) => checkWord('down', e)} className="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+          <div className="flex-1 text-xs text-slate-700 dark:text-slate-200">
+            <strong className="text-indigo-500">DOWN:</strong> {puzzle.down.clue}
+          </div>
+          {!downSolved ? (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={downInput}
+                onChange={(e) => setDownInput(e.target.value.toUpperCase())}
+                placeholder="Down..."
+                className="w-28 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs uppercase text-slate-900 dark:text-white"
+              />
+              <button type="submit" className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">
+                Check
+              </button>
+            </div>
+          ) : (
+            <span className="text-xs font-bold text-emerald-500">SOLVED ({puzzle.down.word})</span>
+          )}
+        </form>
+      </div>
+
+      <p className="text-xs text-slate-600 dark:text-slate-400 text-center">{statusMsg}</p>
+    </div>
+  );
+};
+

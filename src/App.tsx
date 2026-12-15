@@ -7,6 +7,7 @@ import type {
   UserAccount,
   WhatsAppPublicState,
 } from './types/wasbot';
+import { GAMES_CATALOG } from '../shared/gamesCatalog';
 import { HeroAuthPage } from './components/HeroAuthPage';
 import { OverviewPanel } from './components/OverviewPanel';
 import { ConnectPanel } from './components/ConnectPanel';
@@ -62,7 +63,7 @@ const INITIAL_SYSTEM: SystemMetrics = {
   rssMb: 0,
   heapUsedMb: 0,
   nodeVersion: 'v22',
-  gamesCount: 108,
+  gamesCount: GAMES_CATALOG.length,
 };
 
 export default function App() {
@@ -512,7 +513,7 @@ export default function App() {
       <footer className="border-t border-slate-200 dark:border-slate-800 py-5 px-6 text-xs text-slate-500 dark:text-slate-400">
         <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
           <span>WASBOT.io · Lightweight WhatsApp Bot & Arcade Platform</span>
-          <span>Render Free Plan Keep-Alive Ready · 108 Games · Gemini AI</span>
+          <span>Render Free Plan Keep-Alive Ready · {GAMES_CATALOG.length} Games · Gemini AI</span>
         </div>
       </footer>
     </div>

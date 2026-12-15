@@ -1,9 +1,22 @@
 import React, { useEffect, useState } from 'react';
+import { GAMES_CATALOG } from '../../shared/gamesCatalog';
 import type { GameDefinition } from '../../shared/gamesCatalog';
 import type { MultiplayerRoomPublic } from '../types/wasbot';
 import { ThreeGameArena } from './ThreeGameArena';
-import { TicTacToeEngine, MinesweeperEngine, RpsEngine } from './engines/BoardAndStrategyGames';
-import { WordleEngine, HangmanEngine, TriviaEngine } from './engines/WordAndTriviaGames';
+import {
+  TicTacToeEngine,
+  MinesweeperEngine,
+  RpsEngine,
+  FootballEngine,
+  DiceCasinoEngine,
+} from './engines/BoardAndStrategyGames';
+import {
+  WordleEngine,
+  HangmanEngine,
+  TriviaEngine,
+  SpellingEngine,
+  WordCrossEngine,
+} from './engines/WordAndTriviaGames';
 import {
   MemoryEngine,
   MathEngine,
@@ -47,17 +60,27 @@ export const GameStage: React.FC<GameStageProps> = ({
   const [moveInput, setMoveInput] = useState('');
   const [roomError, setRoomError] = useState<string | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
+  const [turnSecondsLeft, setTurnSecondsLeft] = useState<number>(0);
 
   const activeRoom = multiplayerRooms.find((r) => r.roomId === activeRoomId) || null;
 
   useEffect(() => {
-    if (!activeRoom || activeRoom.status !== 'lobby' || !activeRoom.expiresAt) {
+    if (!activeRoom) {
       setSecondsLeft(0);
+      setTurnSecondsLeft(0);
       return;
     }
     const updateTick = () => {
-      const rem = Math.max(0, Math.ceil((activeRoom.expiresAt! - Date.now()) / 1000));
-      setSecondsLeft(rem);
+      if (activeRoom.status === 'lobby' && activeRoom.expiresAt) {
+        setSecondsLeft(Math.max(0, Math.ceil((activeRoom.expiresAt - Date.now()) / 1000)));
+      } else {
+        setSecondsLeft(0);
+      }
+      if (activeRoom.status === 'playing' && activeRoom.turnExpiresAt) {
+        setTurnSecondsLeft(Math.max(0, Math.ceil((activeRoom.turnExpiresAt - Date.now()) / 1000)));
+      } else {
+        setTurnSecondsLeft(0);
+      }
     };
     updateTick();
     const timer = setInterval(updateTick, 500);
@@ -192,6 +215,14 @@ export const GameStage: React.FC<GameStageProps> = ({
         return <SimonEngine key={game.slug} game={game} onScore={handleScore} />;
       case 'reaction':
         return <ReactionEngine key={game.slug} game={game} onScore={handleScore} />;
+      case 'football':
+        return <FootballEngine key={game.slug} game={game} onScore={handleScore} />;
+      case 'dicecasino':
+        return <DiceCasinoEngine key={game.slug} game={game} onScore={handleScore} />;
+      case 'wordcross':
+        return <WordCrossEngine key={game.slug} game={game} onScore={handleScore} />;
+      case 'spelling':
+        return <SpellingEngine key={game.slug} game={game} onScore={handleScore} />;
     }
   };
 
@@ -205,7 +236,7 @@ export const GameStage: React.FC<GameStageProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            All 108 Games
+            All {GAMES_CATALOG.length} Games
           </button>
           <div>
             <h3 className="text-lg font-display font-bold text-slate-900 dark:text-white">
@@ -319,8 +350,11 @@ export const GameStage: React.FC<GameStageProps> = ({
             <div className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
                 <div>
-                  <div className="text-xs font-semibold text-indigo-500 uppercase">
-                    Room {activeRoom.chatId} · {activeRoom.status === 'lobby' ? `Countdown ${secondsLeft}s` : 'Match Live'}
+                  <div className="text-xs font-semibold text-indigo-500 uppercase tabular-nums">
+                    Room {activeRoom.chatId} ·{' '}
+                    {activeRoom.status === 'lobby'
+                      ? `Join Countdown ${secondsLeft}s`
+                      : `Match Live · 30s Turn Clock: ${turnSecondsLeft}s`}
                   </div>
                   <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
                     Players ({activeRoom.players.length} / Unlimited): {activeRoom.players.map((p) => `${p.symbol} ${p.name} (${p.score})`).join(' · ')}

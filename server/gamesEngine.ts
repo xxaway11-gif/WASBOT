@@ -1,4 +1,10 @@
 import { GAMES_CATALOG, type GameDefinition } from '../shared/gamesCatalog.ts';
+import {
+  getWordsForLanguage,
+  pickCrosswordForLanguage,
+  type CrosswordPuzzle,
+  type WordEntry,
+} from '../shared/wordPacks.ts';
 
 interface MineCell {
   mine: boolean;
@@ -28,6 +34,8 @@ export interface MultiplayerRoomPublic {
   expiresAt: number | null;
   countdownSeconds: number;
   turnIndex: number;
+  turnExpiresAt?: number | null;
+  turnCountdownSeconds?: number;
   boardSummary: string;
   lastMessage: string;
 }
@@ -47,6 +55,9 @@ interface ChatSessionState {
   turnIndex: number;
   expiresAt: number | null;
   lobbyTimer: ReturnType<typeof setTimeout> | null;
+  turnTimer: ReturnType<typeof setTimeout> | null;
+  turnExpiresAt: number | null;
+  turnTimeoutsCount: number;
   rpsRoundChoices: Record<string, string>;
   // Tic Tac Toe
   tttBoard?: string[];
@@ -81,12 +92,14 @@ interface ChatSessionState {
   // Memory
   memCards?: Array<{ val: string; matched: boolean }>;
   memMoves?: number;
-  // Snake
+  // Snake / Snack
   snakeBody?: Array<[number, number]>;
   snakeFood?: [number, number];
   snakeGrid?: number;
   snakeWrap?: boolean;
   snakeScore?: number;
+  snakeSnackMode?: boolean;
+  snakeSnackIcon?: string;
   // 2048
   grid2048?: number[];
   size2048?: number;
@@ -113,8 +126,34 @@ interface ChatSessionState {
   reactExpected?: string;
   reactRound?: number;
   reactScore?: number;
+  // Football Penalty
+  footballGoals?: number;
+  footballSaves?: number;
+  footballRound?: number;
+  footballMaxRounds?: number;
+  footballKeeperSkill?: number;
+  // Dice Casino
+  casinoChips?: number;
+  casinoLastRoll?: [number, number];
+  casinoMinBet?: number;
+  // Words Cross
+  crossPuzzle?: CrosswordPuzzle;
+  crossSolvedAcross?: boolean;
+  crossSolvedDown?: boolean;
+  crossScore?: number;
+  // Multilingual Spelling
+  spellingLang?: string;
+  spellingEntry?: WordEntry;
+  spellingRound?: number;
+  spellingMaxRounds?: number;
+  spellingScore?: number;
   lastMessage?: string;
 }
+
+const TURN_TIMEOUT_MS = 30_000;
+const SNACK_ICONS = ['🍔', '🍕', '🍗', '🍟', '🌮', '🍩', '🍖', '🍪'];
+const FOOTBALL_ZONES = ['Top-Left', 'Top-Center', 'Top-Right', 'Bottom-Left', 'Bottom-Right'];
+const DICE_FACES = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣'];
 
 const PLAYER_SYMBOLS = ['❌', '⭕', '🔺', '🔷', '⭐', '💎', '🔥', '🍀', '🎯', '🚀', '⚡', '👑', '🦊', '🐉'];
 const KEYCAP_NUMS = ['0️⃣', '1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣'];
@@ -139,6 +178,23 @@ function notifyChatAndClients(chatId: string, message: string, session?: ChatSes
   if (notifierCallback) {
     notifierCallback(chatId, message, session ? toPublicRoom(session) : undefined);
   }
+}
+
+function clearSessionTimers(session: ChatSessionState): void {
+  if (session.lobbyTimer) {
+    clearTimeout(session.lobbyTimer);
+    session.lobbyTimer = null;
+  }
+  if (session.turnTimer) {
+    clearTimeout(session.turnTimer);
+    session.turnTimer = null;
+  }
+}
+
+function endChatSession(chatId: string): void {
+  const existing = chatSessions.get(chatId);
+  if (existing) clearSessionTimers(existing);
+  chatSessions.delete(chatId);
 }
 
 const WORDLE_PACKS: Record<string, string[]> = {
@@ -349,7 +405,12 @@ function makeMathQ(mode: string): { prompt: string; answer: number } {
   return add ? { prompt: `⚡ *${a} + ${b} = ?*`, answer: a + b } : { prompt: `⚡ *${a + b} - ${b} = ?*`, answer: a };
 }
 
-function renderSnakeBoard(body: Array<[number, number]>, food: [number, number], grid: number): string {
+function renderSnakeBoard(
+  body: Array<[number, number]>,
+  food: [number, number],
+  grid: number,
+  snackIcon = '🍎'
+): string {
   const size = Math.min(grid, 10);
   const rows: string[] = [];
   for (let y = 0; y < size; y++) {
@@ -357,12 +418,46 @@ function renderSnakeBoard(body: Array<[number, number]>, food: [number, number],
     for (let x = 0; x < size; x++) {
       if (body[0][0] === x && body[0][1] === y) line += '🐲';
       else if (body.some(([bx, by], i) => i > 0 && bx === x && by === y)) line += '🟢';
-      else if (food[0] === x && food[1] === y) line += '🍎';
+      else if (food[0] === x && food[1] === y) line += snackIcon;
       else line += '⬛';
     }
     rows.push(line);
   }
   return rows.join('\n');
+}
+
+function scrambleWord(word: string): string {
+  const letters = word.split('');
+  for (let i = letters.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [letters[i], letters[j]] = [letters[j], letters[i]];
+  }
+  const joined = letters.join(' ');
+  return joined.replace(/\s+/g, '') === word && letters.length > 2
+    ? [...letters.slice(1), letters[0]].join(' ')
+    : joined;
+}
+
+function renderCrosswordBoard(puzzle: CrosswordPuzzle, solvedAcross: boolean, solvedDown: boolean): string {
+  const maxR = Math.max(puzzle.across.row + 1, puzzle.down.row + puzzle.down.word.length);
+  const maxC = Math.max(puzzle.across.col + puzzle.across.word.length, puzzle.down.col + 1);
+  const grid: string[][] = Array.from({ length: maxR }, () => Array(maxC).fill('⬛'));
+
+  for (let i = 0; i < puzzle.across.word.length; i++) {
+    const r = puzzle.across.row;
+    const c = puzzle.across.col + i;
+    grid[r][c] = solvedAcross ? `*${puzzle.across.word[i]}*` : '🟦';
+  }
+  for (let i = 0; i < puzzle.down.word.length; i++) {
+    const r = puzzle.down.row + i;
+    const c = puzzle.down.col;
+    const revealed = solvedDown || (solvedAcross && r === puzzle.across.row && c >= puzzle.across.col && c < puzzle.across.col + puzzle.across.word.length);
+    const ch = puzzle.down.word[i];
+    if (revealed) grid[r][c] = `*${ch}*`;
+    else if (r === puzzle.across.row) grid[r][c] = '🟨';
+    else grid[r][c] = '🟪';
+  }
+  return grid.map((row) => row.join(' ')).join('\n');
 }
 
 function spawn2048(grid: number[], base: number): number[] {
@@ -510,9 +605,22 @@ function makeReactionChallenge(mode: string, round: number): { prompt: string; e
 function findGame(query: string): GameDefinition | null {
   const q = query.trim().toLowerCase();
   if (!q) return null;
+  const norm = q.replace(/[\s_-]+/g, '');
   return (
-    GAMES_CATALOG.find((g) => g.slug === q || String(g.id) === q || g.title.toLowerCase() === q) ||
-    GAMES_CATALOG.find((g) => g.slug.includes(q) || g.title.toLowerCase().includes(q)) ||
+    GAMES_CATALOG.find(
+      (g) =>
+        g.slug === q ||
+        String(g.id) === q ||
+        g.title.toLowerCase() === q ||
+        g.slug.replace(/[\s_-]+/g, '') === norm
+    ) ||
+    GAMES_CATALOG.find(
+      (g) =>
+        g.slug.includes(q) ||
+        g.title.toLowerCase().includes(q) ||
+        g.slug.replace(/[\s_-]+/g, '').includes(norm) ||
+        g.title.toLowerCase().replace(/[\s_-]+/g, '').includes(norm)
+    ) ||
     null
   );
 }
@@ -539,81 +647,171 @@ function ensurePlayerInSession(
   return found;
 }
 
+function armTurnTimeout(session: ChatSessionState, prefix: string): void {
+  if (session.turnTimer) {
+    clearTimeout(session.turnTimer);
+    session.turnTimer = null;
+  }
+  if (session.status !== 'playing') {
+    session.turnExpiresAt = null;
+    return;
+  }
+  session.turnExpiresAt = Date.now() + TURN_TIMEOUT_MS;
+  const { chatId, roomId } = session;
+
+  session.turnTimer = setTimeout(() => {
+    const cur = chatSessions.get(chatId);
+    if (!cur || cur.roomId !== roomId || cur.status !== 'playing') return;
+
+    cur.turnTimeoutsCount = (cur.turnTimeoutsCount || 0) + 1;
+
+    // Auto-advance round-based games if rounds remain
+    if (cur.engine === 'spelling' && (cur.spellingRound ?? 1) < (cur.spellingMaxRounds ?? 5)) {
+      cur.spellingRound = (cur.spellingRound ?? 1) + 1;
+      const words = getWordsForLanguage(cur.spellingLang || 'world');
+      cur.spellingEntry = words[Math.floor(Math.random() * words.length)];
+      armTurnTimeout(cur, prefix);
+      const msg = `⏱️ *30s Quick-Play Time Up!* Skipped to Round ${cur.spellingRound}/${cur.spellingMaxRounds}\n🌐 *${cur.spellingEntry.language}*\n🔤 *Letters:* \`${scrambleWord(cur.spellingEntry.word)}\`\n💡 *Hint:* ${cur.spellingEntry.hint}`;
+      cur.lastMessage = msg;
+      notifyChatAndClients(chatId, msg, cur);
+      return;
+    }
+
+    if (cur.engine === 'football' && (cur.footballRound ?? 1) < (cur.footballMaxRounds ?? 5)) {
+      cur.footballRound = (cur.footballRound ?? 1) + 1;
+      armTurnTimeout(cur, prefix);
+      const msg = `⏱️ *30s Shot Clock Expired!* Keeper takes the ball!\n⚽ Kick *${cur.footballRound}/${cur.footballMaxRounds}* — Reply *1-5* right now!`;
+      cur.lastMessage = msg;
+      notifyChatAndClients(chatId, msg, cur);
+      return;
+    }
+
+    if (cur.engine === 'trivia' && (cur.triviaIdx ?? 0) + 1 < (cur.triviaQuestions?.length || 1)) {
+      cur.triviaIdx = (cur.triviaIdx ?? 0) + 1;
+      const nextQ = cur.triviaQuestions![cur.triviaIdx];
+      const opts = nextQ.options.map((o, i) => `${emojiNum(i + 1)} *${o}*`).join('\n');
+      armTurnTimeout(cur, prefix);
+      const msg = `⏱️ *30s Time Up!* Moving to Question ${cur.triviaIdx + 1}/${cur.triviaQuestions!.length}:\n${nextQ.q}\n\n${opts}`;
+      cur.lastMessage = msg;
+      notifyChatAndClients(chatId, msg, cur);
+      return;
+    }
+
+    if (cur.mode === 'multiplayer' && cur.players.length >= 2 && cur.turnTimeoutsCount < 3) {
+      cur.turnIndex = (cur.turnIndex + 1) % cur.players.length;
+      const nextP = cur.players[cur.turnIndex];
+      armTurnTimeout(cur, prefix);
+      const msg = `⏱️ *30s Turn Timeout!* Next turn: ${nextP.symbol} *${nextP.name}*`;
+      cur.lastMessage = msg;
+      notifyChatAndClients(chatId, msg, cur);
+      return;
+    }
+
+    // Close idle session cleanly after timeout
+    const lb = cur.mode === 'multiplayer' && cur.players.length > 0 ? `\n\n🏆 *Standings:*\n${formatLeaderboard(cur.players)}` : '';
+    const endMsg = `⏱️ *30s Quick-Play Time Up!* Match *${cur.title}* ended.${lb}\n\nPlay again: \`${prefix}start ${cur.slug}\``;
+    endChatSession(chatId);
+    notifyChatAndClients(chatId, endMsg);
+  }, TURN_TIMEOUT_MS);
+}
+
 function buildPlayingBoardMessage(session: ChatSessionState, prefix: string): string {
   const isMp = session.mode === 'multiplayer';
   const roster = isMp
     ? `\n👥 *Players (${session.players.length}):* ${session.players.map((p) => `${p.symbol} *${p.name}*`).join(', ')}`
     : '';
+  const clockNote = `⏱️ *30s Quick-Play Clock*`;
 
   if (session.engine === 'tictactoe') {
     const size = session.tttSize!;
     const current = session.players[session.turnIndex] || session.players[0];
     return `🎮 *${session.title}* (#${session.gameDef?.id || 1})${isMp ? ' · *MULTIPLAYER*' : ''}${roster}\n${
       isMp ? `👉 Turn: ${current.symbol} *${current.name}*` : 'You are ❌ · Bot is ⭕'
-    }\n\n${renderTttBoard(session.tttBoard!, size)}\n\nReply with a square number (*1-${size * size}*) or \`${prefix}stop\`.`;
+    } · ${clockNote}\n\n${renderTttBoard(session.tttBoard!, size)}\n\nReply with a square number (*1-${size * size}*) or \`${prefix}stop\`.`;
   }
 
   if (session.engine === 'wordle') {
-    return `🟩 *${session.title}* (#${session.gameDef?.id || 1})${roster}\nGuess the hidden *${session.wordleLen}-letter* word!\n🟩 Exact · 🟨 Wrong Spot · ⬛ Miss\n\nReply directly with a *${session.wordleLen}-letter* word!`;
+    return `🟩 *${session.title}* (#${session.gameDef?.id || 1})${roster}\nGuess the hidden *${session.wordleLen}-letter* word! · ${clockNote}\n🟩 Exact · 🟨 Wrong Spot · ⬛ Miss\n\nReply directly with a *${session.wordleLen}-letter* word!`;
   }
 
   if (session.engine === 'trivia') {
     const first = session.triviaQuestions![session.triviaIdx || 0];
     const opts = first.options.map((o, i) => `${emojiNum(i + 1)} *${o}*`).join('\n');
-    return `🧠 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n\n*Question 1/${session.triviaQuestions!.length}:*\n${first.q}\n\n${opts}\n\nReply *1-4*!`;
+    return `🧠 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n${clockNote}\n\n*Question 1/${session.triviaQuestions!.length}:*\n${first.q}\n\n${opts}\n\nReply *1-4*!`;
   }
 
   if (session.engine === 'math') {
     const q = makeMathQ(session.mathMode || 'arithmetic');
     session.mathAnswer = q.answer;
-    return `⚡ *${session.title}* (#${session.gameDef?.id || 1})${roster}\nRound 1/${session.mathMaxRounds}: ${q.prompt}\n\nReply with the answer!`;
+    return `⚡ *${session.title}* (#${session.gameDef?.id || 1})${roster}\nRound 1/${session.mathMaxRounds} · ${clockNote}: ${q.prompt}\n\nReply with the answer!`;
   }
 
   if (session.engine === 'hangman') {
     const word = session.hangWord!;
     const masked = word.split('').map(() => '⬜').join(' ');
     const hearts = '❤️'.repeat(Math.max(1, session.hangLives || 6));
-    return `🔤 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n${hearts} (${session.hangLives} lives)\n*${masked}* (${word.length} letters)\n\nReply with a single letter *A-Z*!`;
+    return `🔤 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n${hearts} (${session.hangLives} lives) · ${clockNote}\n*${masked}* (${word.length} letters)\n\nReply with a single letter *A-Z*!`;
   }
 
   if (session.engine === 'rps') {
     const slug = String(session.gameDef?.variantConfig?.mode || 'classic');
     const ruleSet = RPS_SETS[slug] || RPS_SETS.classic;
     const list = ruleSet.moves.map((m, i) => `${emojiNum(i + 1)} ${ruleSet.emojis[m] || '🎯'} *${m}*`).join('  ');
-    return `⚔️ *${session.title}* (#${session.gameDef?.id || 1})${roster}\nFirst to *${session.rpsTarget}* wins!\n${list}\n\nReply with your move name or number!`;
+    return `⚔️ *${session.title}* (#${session.gameDef?.id || 1})${roster}\nFirst to *${session.rpsTarget}* wins! · ${clockNote}\n${list}\n\nReply with your move name or number!`;
   }
 
   if (session.engine === 'snake') {
-    return `🐲 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n🐲 Head · 🟢 Body · 🍎 Apple · *Score: ${session.snakeScore}*\n\n${renderSnakeBoard(session.snakeBody!, session.snakeFood!, session.snakeGrid!)}\n\nReply \`up\`, \`down\`, \`left\`, \`right\` (or \`w/a/s/d\`).`;
+    const icon = session.snakeSnackIcon || '🍎';
+    const label = session.snakeSnackMode ? '🍔 *SNACK DASH*' : '🐲 *SERPENT*';
+    return `${label} — *${session.title}*${roster}\n🐲 Head · 🟢 Body · ${icon} Snack · *Score: ${session.snakeScore}* · ${clockNote}\n\n${renderSnakeBoard(session.snakeBody!, session.snakeFood!, session.snakeGrid!, icon)}\n\nReply \`up\`, \`down\`, \`left\`, \`right\` (or \`w/a/s/d\`).`;
+  }
+
+  if (session.engine === 'football') {
+    const zones = FOOTBALL_ZONES.map((z, i) => `${emojiNum(i + 1)} *${z}*`).join(' · ');
+    return `⚽ *${session.title}* (#${session.gameDef?.id || 1})${roster}\n🥅 *3D PENALTY SHOOTOUT* · ${clockNote}\nKick *1/${session.footballMaxRounds}* · Score: *0 Goals*\n\n🎯 *Pick Target Corner:*\n${zones}\n\nReply *1-5* (or \`left\`, \`center\`, \`right\`) to shoot!`;
+  }
+
+  if (session.engine === 'dicecasino') {
+    return `🎰 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n🎲 *3D DICE CASINO* · Bankroll: *💰 ${session.casinoChips} chips* · ${clockNote}\n\n🎯 *Place Your Bet:*\n1️⃣ *low* (Sum 2-6 · 2x)\n2️⃣ *7* (Lucky 7 · 4x)\n3️⃣ *high* (Sum 8-12 · 2x)\n4️⃣ *doubles* (Same faces · 5x)\n\nReply \`low\`, \`7\`, \`high\`, or \`doubles\` (optional bet e.g. \`high 100\`)!`;
+  }
+
+  if (session.engine === 'wordcross') {
+    const puz = session.crossPuzzle!;
+    return `🧩 *${session.title}* (${puz.language})${roster}\n✨ *3D WORDS CROSS* · ${clockNote}\n\n${renderCrosswordBoard(puz, Boolean(session.crossSolvedAcross), Boolean(session.crossSolvedDown))}\n\n➡️ *ACROSS:* ${puz.across.clue}\n⬇️ *DOWN:* ${puz.down.clue}\n\nReply with either word (or \`across WORD\` / \`down WORD\`)!`;
+  }
+
+  if (session.engine === 'spelling') {
+    const entry = session.spellingEntry!;
+    return `🐝 *${session.title}* (${entry.language})${roster}\nRound *${session.spellingRound}/${session.spellingMaxRounds}* · ${clockNote}\n\n🔤 *Unscramble & Spell:* \`${scrambleWord(entry.word)}\`\n💡 *Meaning / Clue:* ${entry.hint}\n📏 *Length:* ${entry.word.length} letters\n\nReply with the correctly spelled word!`;
   }
 
   if (session.engine === '2048') {
-    return `🧩 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n🎯 Target: *${session.target2048}* · *Score: ${session.score2048}*\n\n${render2048(session.grid2048!, session.size2048!)}\n\nReply \`up\`, \`down\`, \`left\`, \`right\` (or \`w/a/s/d\`).`;
+    return `🧩 *${session.title}* (#${session.gameDef?.id || 1})${roster}\n🎯 Target: *${session.target2048}* · *Score: ${session.score2048}* · ${clockNote}\n\n${render2048(session.grid2048!, session.size2048!)}\n\nReply \`up\`, \`down\`, \`left\`, \`right\` (or \`w/a/s/d\`).`;
   }
 
   if (session.engine === 'minesweeper') {
-    return `💣 *${session.title}* (#${session.gameDef?.id || 1})${roster}\nGrid *${session.mineSize}x${session.mineSize}* · *${session.mineCount} mines*\n\n${renderMineBoard(session.mineCells || null, session.mineSize!)}\n\nReply \`row col\` (e.g. \`2 3\`) to open or \`f 2 3\` to 🚩 flag.`;
+    return `💣 *${session.title}* (#${session.gameDef?.id || 1})${roster}\nGrid *${session.mineSize}x${session.mineSize}* · *${session.mineCount} mines* · ${clockNote}\n\n${renderMineBoard(session.mineCells || null, session.mineSize!)}\n\nReply \`row col\` (e.g. \`2 3\`) to open or \`f 2 3\` to 🚩 flag.`;
   }
 
   if (session.engine === 'memory') {
-    return `🃏 *${session.title}* (#${session.gameDef?.id || 1})${roster}\nMatch all pairs!\n\n${renderMemoryBoard(session.memCards!)}\n\nReply two slot numbers (e.g. \`1 4\`) to flip!`;
+    return `🃏 *${session.title}* (#${session.gameDef?.id || 1})${roster}\nMatch all pairs! · ${clockNote}\n\n${renderMemoryBoard(session.memCards!)}\n\nReply two slot numbers (e.g. \`1 4\`) to flip!`;
   }
 
   if (session.engine === 'simon') {
     const padEmojis = ['🔴', '🔵', '🟢', '🟡', '🟣', '🟠'];
     const seqDisplay = session.simonSeq!.map((d) => `${padEmojis[(d - 1) % padEmojis.length]}${emojiNum(d)}`).join(' ');
-    return `🎛️ *${session.title}* (#${session.gameDef?.id || 1})${roster}\nSequence: ${seqDisplay}\nReply digits ${session.simonReverse ? 'in *REVERSE*' : 'in order'} (e.g. \`${(session.simonReverse ? [...session.simonSeq!].reverse() : session.simonSeq!).join('')}\`).`;
+    return `🎛️ *${session.title}* (#${session.gameDef?.id || 1})${roster}\nSequence: ${seqDisplay} · ${clockNote}\nReply digits ${session.simonReverse ? 'in *REVERSE*' : 'in order'} (e.g. \`${(session.simonReverse ? [...session.simonSeq!].reverse() : session.simonSeq!).join('')}\`).`;
   }
 
   if (session.engine === 'wcg') {
-    return `🔗 *Word Chain Game*${roster}\nStarting word: *BOT* ➜ Reply a word starting with *T*!`;
+    return `🔗 *Word Chain Game*${roster} · ${clockNote}\nStarting word: *BOT* ➜ Reply a word starting with *T*!`;
   }
 
   if (session.engine === 'guess') {
-    return `🎯 *Number Guess (1-100)*${roster}\nReply directly with your guess!`;
+    return `🎯 *Number Guess (1-100)*${roster} · ${clockNote}\nReply directly with your guess!`;
   }
 
-  return `⚡ *${session.title}* (#${session.gameDef?.id || 1})${roster}\n${session.reactPrompt}\n\n(Send \`${prefix}stop\` anytime to end.)`;
+  return `⚡ *${session.title}* (#${session.gameDef?.id || 1})${roster} · ${clockNote}\n${session.reactPrompt}\n\n(Send \`${prefix}stop\` anytime to end.)`;
 }
 
 function initializeGameState(
@@ -623,12 +821,11 @@ function initializeGameState(
   mode: 'solo' | 'multiplayer',
   status: 'lobby' | 'playing',
   hostId: string,
-  hostName: string
+  hostName: string,
+  langOverride?: string
 ): ChatSessionState {
   const existing = chatSessions.get(chatId);
-  if (existing?.lobbyTimer) {
-    clearTimeout(existing.lobbyTimer);
-  }
+  if (existing) clearSessionTimers(existing);
 
   const cfg = game?.variantConfig || {};
   const engine = game ? game.engine : customEngine!;
@@ -650,6 +847,9 @@ function initializeGameState(
     turnIndex: 0,
     expiresAt: status === 'lobby' ? Date.now() + 40_000 : null,
     lobbyTimer: null,
+    turnTimer: null,
+    turnExpiresAt: null,
+    turnTimeoutsCount: 0,
     rpsRoundChoices: {},
   };
 
@@ -698,6 +898,34 @@ function initializeGameState(
     session.snakeBody = [[4, 5], [3, 5], [2, 5]];
     session.snakeFood = [7, 5];
     session.snakeScore = 0;
+    session.snakeSnackMode = Boolean(cfg.snackMode);
+    session.snakeSnackIcon = cfg.snackMode
+      ? SNACK_ICONS[Math.floor(Math.random() * SNACK_ICONS.length)]
+      : '🍎';
+  } else if (engine === 'football') {
+    session.footballGoals = 0;
+    session.footballSaves = 0;
+    session.footballRound = 1;
+    session.footballMaxRounds = Number(cfg.rounds || 5);
+    session.footballKeeperSkill = Number(cfg.keeperSkill || 0.5);
+  } else if (engine === 'dicecasino') {
+    session.casinoChips = Number(cfg.startChips || 500);
+    session.casinoMinBet = Number(cfg.minBet || 50);
+    session.casinoLastRoll = [3, 4];
+  } else if (engine === 'wordcross') {
+    const lang = langOverride || String(cfg.lang || 'world');
+    session.crossPuzzle = pickCrosswordForLanguage(lang);
+    session.crossSolvedAcross = false;
+    session.crossSolvedDown = false;
+    session.crossScore = 0;
+  } else if (engine === 'spelling') {
+    const lang = langOverride || String(cfg.lang || 'world');
+    const bank = getWordsForLanguage(lang);
+    session.spellingLang = lang;
+    session.spellingEntry = bank[Math.floor(Math.random() * bank.length)];
+    session.spellingRound = 1;
+    session.spellingMaxRounds = 5;
+    session.spellingScore = 0;
   } else if (engine === '2048') {
     const size = Number(cfg.size || 4);
     const base = Number(cfg.base || 2);
@@ -761,6 +989,7 @@ function launchLobbyNow(chatId: string, prefix: string): string {
   session.status = 'playing';
   session.expiresAt = null;
   const boardMsg = buildPlayingBoardMessage(session, prefix);
+  armTurnTimeout(session, prefix);
   session.lastMessage = `🚀 *COUNTDOWN FINISHED — MATCH STARTED!*\n\n${boardMsg}`;
   return session.lastMessage;
 }
@@ -772,7 +1001,8 @@ function startGameSession(
   prefix: string,
   multiplayer: boolean,
   senderId: string,
-  senderName: string
+  senderName: string,
+  langOverride?: string
 ): string {
   const mode = multiplayer ? 'multiplayer' : 'solo';
   const session = initializeGameState(
@@ -782,11 +1012,13 @@ function startGameSession(
     mode,
     multiplayer ? 'lobby' : 'playing',
     senderId,
-    senderName
+    senderName,
+    langOverride
   );
 
   if (!multiplayer) {
     const msg = buildPlayingBoardMessage(session, prefix);
+    armTurnTimeout(session, prefix);
     session.lastMessage = msg;
     return `${msg}\n\n👥 _Prefer friends instead of Bot? Start unlimited multiplayer with \`${prefix}mp ${session.slug}\`!_`;
   }
@@ -803,7 +1035,7 @@ function startGameSession(
 🏆 *Game:* *${session.title}*
 👑 *Host:* *${senderName}*
 👥 *Player Limit:* ♾️ *Unlimited*
-⏳ *Countdown:* *40 seconds*
+⏳ *Countdown:* *40 seconds* · *Turn Timer:* *30s*
 
 👉 *Other players: type \`${prefix}enter\` (or \`enter\`) right now to join!*
 ⚡ *Players joined (1):* ${session.players[0].symbol} *${senderName}*
@@ -831,9 +1063,8 @@ export function handleActiveGameReply(
   const lower = trimmed.toLowerCase();
 
   if (lower === 'stop' || lower === 'quit' || lower === 'end' || lower === 'exit') {
-    if (session.lobbyTimer) clearTimeout(session.lobbyTimer);
     const lb = session.mode === 'multiplayer' && session.players.length > 0 ? `\n\n🏆 *Final Standings:*\n${formatLeaderboard(session.players)}` : '';
-    chatSessions.delete(chatId);
+    endChatSession(chatId);
     return `🛑 Ended *${session.title}*.${lb}\n\nSend \`${prefix}start\` or \`${prefix}mp <game>\` to play again.`;
   }
 
@@ -863,6 +1094,24 @@ export function handleActiveGameReply(
         ensurePlayerInSession(session, senderId, senderName)
       : session.players[0];
 
+  const reply = processEngineMove(chatId, session, actor, trimmed, lower, prefix);
+  if (reply && chatSessions.has(chatId)) {
+    const cur = chatSessions.get(chatId)!;
+    cur.turnTimeoutsCount = 0;
+    armTurnTimeout(cur, prefix);
+  }
+  return reply;
+}
+
+function processEngineMove(
+  chatId: string,
+  session: ChatSessionState,
+  actor: MultiplayerPlayer,
+  trimmed: string,
+  lower: string,
+  prefix: string
+): string | null {
+
   if (session.engine === 'tictactoe') {
     const size = session.tttSize!;
     const winLen = session.tttWinLen!;
@@ -884,7 +1133,7 @@ export function handleActiveGameReply(
       if (raw) {
         if (raw !== 'DRAW') expected.score += 100;
         const lb = formatLeaderboard(session.players);
-        chatSessions.delete(chatId);
+        endChatSession(chatId);
         const resultText =
           raw === 'DRAW'
             ? '🤝 *Draw Game!*'
@@ -895,14 +1144,14 @@ export function handleActiveGameReply(
       }
       session.turnIndex = (session.turnIndex + 1) % session.players.length;
       const nextP = session.players[session.turnIndex];
-      return `${renderTttBoard(board, size)}\n\n${expected.symbol} *${expected.name}* played *${pos + 1}*.\n👉 Next turn: ${nextP.symbol} *${nextP.name}*`;
+      return `${renderTttBoard(board, size)}\n\n${expected.symbol} *${expected.name}* played *${pos + 1}*.\n👉 Next turn: ${nextP.symbol} *${nextP.name}* (⏱️ 30s)`;
     }
 
     // Solo vs Bot (or single-player fallback)
     board[pos] = '❌';
     let raw = evaluateTtt(board, size, winLen);
     if (raw) {
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       const msg =
         raw === 'DRAW'
           ? '🤝 *Draw game!*'
@@ -932,7 +1181,7 @@ export function handleActiveGameReply(
     board[pick] = '⭕';
     raw = evaluateTtt(board, size, winLen);
     if (raw) {
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       const msg =
         raw === 'DRAW'
           ? '🤝 *Draw game!*'
@@ -959,11 +1208,11 @@ export function handleActiveGameReply(
       actor.score += 100;
       const tries = session.wordleHistory!.length;
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${session.wordleHistory!.join('\n')}\n\n🎉 *${actor.name}* solved *${target}* in ${tries}/6!${lb}`;
     }
     if (session.wordleHistory!.length >= 6) {
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${session.wordleHistory!.join('\n')}\n\n💔 Out of tries! Word was *${target}*.`;
     }
     return `${session.wordleHistory!.join('\n')}\nAttempt *${session.wordleHistory!.length}/6* · Reply next *${len}-letter* word.`;
@@ -985,12 +1234,12 @@ export function handleActiveGameReply(
     session.triviaIdx = (session.triviaIdx ?? 0) + 1;
     if (session.triviaIdx >= qs.length) {
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : `\n🏆 Final Score: *${session.triviaScore}/${qs.length * 100}*`;
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${feedback}\n\n🎉 *Quiz Finished!*${lb}`;
     }
     const nextQ = qs[session.triviaIdx];
     const opts = nextQ.options.map((o, i) => `${emojiNum(i + 1)} *${o}*`).join('\n');
-    return `${feedback}\n\n🧠 *Question ${session.triviaIdx + 1}/${qs.length}:*\n${nextQ.q}\n\n${opts}`;
+    return `${feedback}\n\n🧠 *Question ${session.triviaIdx + 1}/${qs.length}:* (⏱️ 30s)\n${nextQ.q}\n\n${opts}`;
   }
 
   if (session.engine === 'math') {
@@ -1004,13 +1253,13 @@ export function handleActiveGameReply(
     const msg = correct ? `✅ *${actor.name}* nailed it! (+50)` : `❌ Wrong — answer was *${session.mathAnswer}*.`;
     if ((session.mathRound ?? 1) >= (session.mathMaxRounds ?? 8)) {
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : `\n🏆 Score: *${session.mathScore}*`;
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${msg}\n\n⚡ *Math Sprint Complete!*${lb}`;
     }
     session.mathRound = (session.mathRound ?? 1) + 1;
     const nextQ = makeMathQ(session.mathMode || 'arithmetic');
     session.mathAnswer = nextQ.answer;
-    return `${msg}\nRound ${session.mathRound}/${session.mathMaxRounds}: ${nextQ.prompt}`;
+    return `${msg}\nRound ${session.mathRound}/${session.mathMaxRounds} (⏱️ 30s): ${nextQ.prompt}`;
   }
 
   if (session.engine === 'hangman') {
@@ -1030,11 +1279,11 @@ export function handleActiveGameReply(
     if (!masked.includes('⬜')) {
       actor.score += 60;
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `🎉 *${actor.name}* solved it! Word: *${word}*${lb}`;
     }
     if ((session.hangLives ?? 0) <= 0) {
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `💀 Out of lives! Word was *${word}*.`;
     }
     const hearts = '❤️'.repeat(Math.max(1, session.hangLives || 1));
@@ -1060,7 +1309,6 @@ export function handleActiveGameReply(
       if (submittedCount < session.players.length) {
         return `✅ *${actor.name}* locked in ${emojiMap[playerMove] || ''} *${playerMove}*! (${submittedCount}/${session.players.length} players ready)`;
       }
-      // Score all players pairwise!
       const summaryLines: string[] = [];
       for (const p of session.players) {
         const pMove = session.rpsRoundChoices[p.id];
@@ -1077,7 +1325,7 @@ export function handleActiveGameReply(
       const top = [...session.players].sort((a, b) => b.score - a.score)[0];
       if (top.score >= (session.rpsTarget ?? 3)) {
         const lb = formatLeaderboard(session.players);
-        chatSessions.delete(chatId);
+        endChatSession(chatId);
         return `⚔️ *Round Results:*\n${summaryLines.join('\n')}\n\n🏆 *${top.name} WINS THE MATCH!*\n${lb}`;
       }
       return `⚔️ *Round Results:*\n${summaryLines.join('\n')}\n\n📊 *Standings:*\n${formatLeaderboard(session.players)}\n\nSend next move!`;
@@ -1100,7 +1348,7 @@ export function handleActiveGameReply(
     const bW = session.rpsBotWins ?? 0;
     const target = session.rpsTarget ?? 3;
     if (pW >= target || bW >= target) {
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${status}\nScore: You *${pW}* - Bot *${bW}*\n\n${pW >= target ? '🏆 *Match Victory!*' : '🤖 *Bot Won the Match!*'}`;
     }
     return `${status}\nScore: You *${pW}/${target}* · Bot *${bW}/${target}*`;
@@ -1126,13 +1374,13 @@ export function handleActiveGameReply(
     } else if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) {
       const score = session.snakeScore ?? 0;
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `💥 Hit the wall! *Game Over* · Final Score: *${score}*${lb}`;
     }
     if (body.some(([bx, by]) => bx === nx && by === ny)) {
       const score = session.snakeScore ?? 0;
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `💥 Ran into tail! *Game Over* · Final Score: *${score}*${lb}`;
     }
     body.unshift([nx, ny]);
@@ -1140,10 +1388,159 @@ export function handleActiveGameReply(
       session.snakeScore = (session.snakeScore ?? 0) + 10;
       actor.score += 10;
       session.snakeFood = [Math.floor(Math.random() * grid), Math.floor(Math.random() * grid)];
+      if (session.snakeSnackMode) {
+        session.snakeSnackIcon = SNACK_ICONS[Math.floor(Math.random() * SNACK_ICONS.length)];
+      }
     } else {
       body.pop();
     }
-    return `🐲 *Score: ${session.snakeScore}* (Move by *${actor.name}*)\n${renderSnakeBoard(body, session.snakeFood!, grid)}\nReply \`w/a/s/d\` or \`up/down/left/right\`.`;
+    const icon = session.snakeSnackIcon || '🍎';
+    return `${session.snakeSnackMode ? '🍔' : '🐲'} *Score: ${session.snakeScore}* (Move by *${actor.name}* · ⏱️ 30s)\n${renderSnakeBoard(body, session.snakeFood!, grid, icon)}\nReply \`w/a/s/d\` or \`up/down/left/right\`.`;
+  }
+
+  if (session.engine === 'football') {
+    const zoneWords: Record<string, number> = {
+      '1': 0, topleft: 0, 'top-left': 0, tl: 0, left: 0, l: 0,
+      '2': 1, topcenter: 1, 'top-center': 1, center: 1, mid: 1, c: 1,
+      '3': 2, topright: 2, 'top-right': 2, tr: 2, right: 2, r: 2,
+      '4': 3, bottomleft: 3, 'bottom-left': 3, bl: 3,
+      '5': 4, bottomright: 4, 'bottom-right': 4, br: 4,
+    };
+    const zoneIdx = zoneWords[lower.replace(/\s+/g, '')];
+    if (zoneIdx === undefined) return null;
+
+    const keeperZone = Math.random() < (session.footballKeeperSkill ?? 0.5)
+      ? Math.random() < 0.45 ? zoneIdx : Math.floor(Math.random() * 5)
+      : Math.floor(Math.random() * 5);
+    const goal = zoneIdx !== keeperZone;
+    if (goal) {
+      session.footballGoals = (session.footballGoals ?? 0) + 1;
+      actor.score += 100;
+    } else {
+      session.footballSaves = (session.footballSaves ?? 0) + 1;
+    }
+    const round = session.footballRound ?? 1;
+    const maxRounds = session.footballMaxRounds ?? 5;
+    const shotLine = goal
+      ? `⚽🔥 *GOAL!* *${actor.name}* fired into *${FOOTBALL_ZONES[zoneIdx]}* past the keeper diving *${FOOTBALL_ZONES[keeperZone]}*! (+100 pts)`
+      : `🧤 *SAVED!* Keeper guessed *${FOOTBALL_ZONES[keeperZone]}* and blocked *${actor.name}*!`;
+
+    if (round >= maxRounds) {
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      const totalGoals = session.footballGoals ?? 0;
+      const totalSaves = session.footballSaves ?? 0;
+      endChatSession(chatId);
+      return `${shotLine}\n\n🏟️ *FULL TIME!* You: *${totalGoals}* vs Keeper: *${totalSaves}*${lb}\n\nPlay again: \`${prefix}football\``;
+    }
+    session.footballRound = round + 1;
+    const zones = FOOTBALL_ZONES.map((z, i) => `${emojiNum(i + 1)} *${z}*`).join(' · ');
+    return `${shotLine}\n\nKick *${session.footballRound}/${maxRounds}* · Goals: *${session.footballGoals}* (⏱️ 30s)\n${zones}`;
+  }
+
+  if (session.engine === 'dicecasino') {
+    const parts = lower.split(/\s+/);
+    const betTypeMap: Record<string, 'low' | '7' | 'high' | 'doubles'> = {
+      '1': 'low', low: 'low', l: 'low', small: 'low',
+      '2': '7', '7': '7', lucky7: '7', seven: '7',
+      '3': 'high', high: 'high', h: 'high', big: 'high',
+      '4': 'doubles', doubles: 'doubles', double: 'doubles', dbl: 'doubles',
+    };
+    const betType = betTypeMap[parts[0]];
+    if (!betType) return null;
+
+    const chips = session.casinoChips ?? 500;
+    const minBet = session.casinoMinBet ?? 50;
+    const wager = Math.min(chips, Math.max(minBet, Number(parts[1]) || minBet));
+    const d1 = Math.floor(Math.random() * 6) + 1;
+    const d2 = Math.floor(Math.random() * 6) + 1;
+    const sum = d1 + d2;
+    const isDoubles = d1 === d2;
+
+    let mult = 0;
+    if (betType === 'low' && sum >= 2 && sum <= 6) mult = 2;
+    else if (betType === '7' && sum === 7) mult = 4;
+    else if (betType === 'high' && sum >= 8 && sum <= 12) mult = 2;
+    else if (betType === 'doubles' && isDoubles) mult = 5;
+
+    const net = mult > 0 ? wager * (mult - 1) : -wager;
+    const nextChips = Math.max(0, chips + net);
+    session.casinoChips = nextChips;
+    session.casinoLastRoll = [d1, d2];
+    if (net > 0) actor.score += net;
+
+    const diceDisplay = `${DICE_FACES[d1 - 1]} + ${DICE_FACES[d2 - 1]} = *${sum}*${isDoubles ? ' ✨ *DOUBLES!*' : ''}`;
+    const outcome =
+      mult > 0
+        ? `🎰 *WINNER (${mult}x)!* *${actor.name}* won *+${net} chips*! 💰 Bankroll: *${nextChips}*`
+        : `🎲 *House Wins!* Lost *${wager} chips*. 💰 Bankroll: *${nextChips}*`;
+
+    if (nextChips <= 0) {
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      endChatSession(chatId);
+      return `${diceDisplay}\n${outcome}\n\n💸 *Bankroll Empty!* Cash out / restart with \`${prefix}dicecasino\`${lb}`;
+    }
+
+    return `${diceDisplay}\n${outcome}\n\nPlace next bet (⏱️ 30s): \`low\`, \`7\`, \`high\`, or \`doubles\``;
+  }
+
+  if (session.engine === 'wordcross') {
+    const puz = session.crossPuzzle!;
+    const cleanGuess = trimmed.toUpperCase().replace(/^(ACROSS|DOWN)\s+/i, '').replace(/[^A-Z]/g, '');
+    if (cleanGuess.length < 2) return null;
+
+    let matched = '';
+    if (!session.crossSolvedAcross && cleanGuess === puz.across.word) {
+      session.crossSolvedAcross = true;
+      session.crossScore = (session.crossScore ?? 0) + 100;
+      actor.score += 100;
+      matched = `➡️ *ACROSS Solved:* *${puz.across.word}*! (+100 pts)`;
+    } else if (!session.crossSolvedDown && cleanGuess === puz.down.word) {
+      session.crossSolvedDown = true;
+      session.crossScore = (session.crossScore ?? 0) + 100;
+      actor.score += 100;
+      matched = `⬇️ *DOWN Solved:* *${puz.down.word}*! (+100 pts)`;
+    } else {
+      return `❌ *${cleanGuess}* did not match the unsolved Across/Down clues. Try again (⏱️ 30s)!`;
+    }
+
+    const boardStr = renderCrosswordBoard(puz, Boolean(session.crossSolvedAcross), Boolean(session.crossSolvedDown));
+    if (session.crossSolvedAcross && session.crossSolvedDown) {
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      endChatSession(chatId);
+      return `${matched}\n\n${boardStr}\n\n🏆 *WORDS CROSS COMPLETE!* (${puz.language})${lb}\nPlay next puzzle: \`${prefix}wordcross\``;
+    }
+    const remClue = session.crossSolvedAcross
+      ? `⬇️ *DOWN:* ${puz.down.clue}`
+      : `➡️ *ACROSS:* ${puz.across.clue}`;
+    return `${matched}\n\n${boardStr}\n\n${remClue}`;
+  }
+
+  if (session.engine === 'spelling') {
+    const cleanGuess = trimmed.toUpperCase().replace(/[^A-Z]/g, '');
+    if (cleanGuess.length < 2) return null;
+    const entry = session.spellingEntry!;
+    const correct = cleanGuess === entry.word.toUpperCase();
+    if (correct) {
+      session.spellingScore = (session.spellingScore ?? 0) + 100;
+      actor.score += 100;
+    }
+    const round = session.spellingRound ?? 1;
+    const maxRounds = session.spellingMaxRounds ?? 5;
+    const feedback = correct
+      ? `🐝✅ *EXACT!* *${actor.name}* spelled *${entry.word}* (${entry.language})! (+100 pts)`
+      : `❌ Missed! Correct spelling was *${entry.word}* (_${entry.hint}_).`;
+
+    if (round >= maxRounds) {
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : `\n🏆 Final Score: *${session.spellingScore}/${maxRounds * 100}*`;
+      endChatSession(chatId);
+      return `${feedback}\n\n🎉 *Spelling Bee Complete!*${lb}\nPlay another language: \`${prefix}spelling yoruba|igbo|hausa|pidgin|world\``;
+    }
+
+    session.spellingRound = round + 1;
+    const bank = getWordsForLanguage(session.spellingLang || 'world');
+    const nextEntry = bank[Math.floor(Math.random() * bank.length)];
+    session.spellingEntry = nextEntry;
+    return `${feedback}\n\n🐝 *Round ${session.spellingRound}/${maxRounds}* · 🌐 *${nextEntry.language}* (⏱️ 30s)\n🔤 *Letters:* \`${scrambleWord(nextEntry.word)}\`\n💡 *Hint:* ${nextEntry.hint}`;
   }
 
   if (session.engine === '2048') {
@@ -1228,7 +1625,7 @@ export function handleActiveGameReply(
       board.forEach((cell) => {
         if (cell.mine) cell.revealed = true;
       });
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${renderMineBoard(board, size)}\n\n💥 *BOOM!* *${actor.name}* hit a mine at (*${r + 1}, ${c + 1}*).`;
     }
     const queue = [idx];
@@ -1255,7 +1652,7 @@ export function handleActiveGameReply(
     const safeOpened = board.filter((x) => !x.mine && x.revealed).length;
     if (safeOpened >= size * size - mines) {
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${renderMineBoard(board, size)}\n\n🏆 *Sector Cleared!* Won *${session.title}*!${lb}`;
     }
     return `${renderMineBoard(board, size)}\n✅ *${actor.name}* opened (*${r + 1}, ${c + 1}*). Reply \`row col\` or \`f row col\`.`;
@@ -1280,7 +1677,7 @@ export function handleActiveGameReply(
       if (cards.every((c) => c.matched)) {
         const moves = session.memMoves;
         const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-        chatSessions.delete(chatId);
+        endChatSession(chatId);
         return `${renderMemoryBoard(cards)}\n\n🎉 *All pairs matched in ${moves} moves!*${lb}`;
       }
       return `✨ *Match!* *${actor.name}* found ${cardA.val} (+50 pts)\n${renderMemoryBoard(cards)}`;
@@ -1293,7 +1690,7 @@ export function handleActiveGameReply(
     const seq = session.simonSeq!;
     const expected = (session.simonReverse ? [...seq].reverse() : seq).join('');
     if (trimmed !== expected) {
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `❌ *Wrong sequence!* Expected *${expected}*. Reached Level *${seq.length}*.`;
     }
     actor.score += 40;
@@ -1314,7 +1711,7 @@ export function handleActiveGameReply(
     const round = (session.reactRound ?? 1) + 1;
     if (round > 5) {
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : `\n🏆 Score: *${session.reactScore}/500*`;
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `${note}\n\n🏁 *Challenge Complete!*${lb}`;
     }
     session.reactRound = round;
@@ -1346,7 +1743,7 @@ export function handleActiveGameReply(
       actor.score += 100;
       const tries = session.guessTries;
       const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      chatSessions.delete(chatId);
+      endChatSession(chatId);
       return `🎯 *SPOT ON!* *${actor.name}* guessed *${n}* in ${tries} tries!${lb}`;
     }
     return n < session.guessTarget!
@@ -1371,16 +1768,15 @@ export function handleChatGameCommand(
   if (cleanCmd === 'stop' || cleanCmd === 'quit') {
     const existing = chatSessions.get(chatId);
     if (!existing) return 'No active game or lobby in this chat.';
-    if (existing.lobbyTimer) clearTimeout(existing.lobbyTimer);
     const lb = existing.mode === 'multiplayer' ? `\n\n${formatLeaderboard(existing.players)}` : '';
-    chatSessions.delete(chatId);
+    endChatSession(chatId);
     return `🛑 Stopped *${existing.title}*.${lb}`;
   }
 
   if (cleanCmd === 'enter' || cleanCmd === 'join') {
     const existing = chatSessions.get(chatId);
     if (!existing) {
-      return `No multiplayer lobby is open right now.\nStart one with \`${prefix}mp <game>\` (e.g. \`${prefix}mp snake\`)!`;
+      return `No multiplayer lobby is open right now.\nStart one with \`${prefix}mp <game>\` (e.g. \`${prefix}mp football\`)!`;
     }
     const player = ensurePlayerInSession(existing, senderId, senderName);
     if (existing.status === 'lobby') {
@@ -1426,10 +1822,21 @@ export function handleChatGameCommand(
 
   if (cleanCmd === 'mp' || cleanCmd === 'multi' || cleanCmd === 'lobby') {
     if (!trimmed) {
-      return `👥 *Unlimited Multiplayer Mode (40s Countdown)*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp ttt-classic\` (Tic Tac Toe)\n• \`${prefix}mp snake-classic\` (Neon Serpent)\n• \`${prefix}mp trivia-tech\` (Trivia Quiz)\n• \`${prefix}mp math-blitz\` (Math Sprint)\n• \`${prefix}mp rps-classic\` (RPS Battle Royale)\n• \`${prefix}mp wordle-classic\` (Wordle)\n• \`${prefix}mp wcg\` (Word Chain)`;
+      return `👥 *Unlimited Multiplayer Mode (40s Countdown · 30s Turn Clock)*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp football\` (3D Penalty Shootout)\n• \`${prefix}mp dicecasino\` (3D Dice Casino)\n• \`${prefix}mp spelling yoruba\` (Nigerian & World Spelling)\n• \`${prefix}mp wordcross nigeria\` (Words Cross)\n• \`${prefix}mp snack\` (Snack Dash)\n• \`${prefix}mp ttt-classic\` (Tic Tac Toe)`;
     }
-    if (trimmed.toLowerCase() === 'wcg') return startGameSession(chatId, null, 'wcg', prefix, true, senderId, senderName);
-    if (trimmed.toLowerCase() === 'guess') return startGameSession(chatId, null, 'guess', prefix, true, senderId, senderName);
+    const tokens = trimmed.split(/\s+/);
+    if (tokens[0].toLowerCase() === 'wcg') return startGameSession(chatId, null, 'wcg', prefix, true, senderId, senderName);
+    if (tokens[0].toLowerCase() === 'guess') return startGameSession(chatId, null, 'guess', prefix, true, senderId, senderName);
+    if (tokens[0].toLowerCase() === 'spelling' || tokens[0].toLowerCase() === 'spell') {
+      const lang = tokens[1] || 'world';
+      const found = findGame(`spelling-${lang}`) || findGame('spelling-world')!;
+      return startGameSession(chatId, found, null, prefix, true, senderId, senderName, lang);
+    }
+    if (tokens[0].toLowerCase() === 'wordcross' || tokens[0].toLowerCase() === 'crossword') {
+      const lang = tokens[1] || 'world';
+      const found = findGame(`wordcross-${lang}`) || findGame('wordcross-world')!;
+      return startGameSession(chatId, found, null, prefix, true, senderId, senderName, lang);
+    }
     const found = findGame(trimmed);
     if (!found) return `Game "${trimmed}" not found. Send \`${prefix}games\` to browse all ${GAMES_CATALOG.length}.`;
     return startGameSession(chatId, found, null, prefix, true, senderId, senderName);
@@ -1437,25 +1844,38 @@ export function handleChatGameCommand(
 
   if (cleanCmd === 'start' || cleanCmd === 'play') {
     if (!trimmed) {
-      return `🎮 *Start Any of ${GAMES_CATALOG.length} Games!*
+      return `🎮 *Start Any of ${GAMES_CATALOG.length} Games!* (⏱️ 30s Quick-Play)
 • Solo vs Bot: \`${prefix}start <game>\`
 • *Unlimited Multiplayer (40s \`${prefix}enter\`):* \`${prefix}mp <game>\` or \`${prefix}start <game> mp\`
 
-*Popular Picks:*
-• \`${prefix}start ttt-classic\` · \`${prefix}mp ttt-classic\`
-• \`${prefix}start snake-classic\` · \`${prefix}mp snake-classic\`
-• \`${prefix}start 2048-classic\` · \`${prefix}start mine-classic\`
-• \`${prefix}start wordle-classic\` · \`${prefix}start trivia-tech\`
-• \`${prefix}start rps-classic\` · \`${prefix}start math-blitz\`
+*Featured New Games:*
+• \`${prefix}start football\` · \`${prefix}mp football\` (⚽ Penalty Shootout)
+• \`${prefix}start dicecasino\` · \`${prefix}mp dicecasino\` (🎰 3D Dice Casino)
+• \`${prefix}start snack\` · \`${prefix}start snake-nigerian-feast\` (🍔 Snack Feast)
+• \`${prefix}start wordcross nigeria\` (🧩 Naija & World Words Cross)
+• \`${prefix}start spelling yoruba|igbo|hausa|pidgin|world\` (🐝 All-Language Spelling)
 
-Browse all 108: \`${prefix}games\``;
+Browse all ${GAMES_CATALOG.length}: \`${prefix}games\``;
     }
 
     const tokens = trimmed.split(/\s+/);
     const lastToken = tokens[tokens.length - 1].toLowerCase();
     const isMp = lastToken === 'mp' || lastToken === 'multi' || lastToken === 'multiplayer';
-    const gameQuery = isMp ? tokens.slice(0, -1).join(' ') : trimmed;
-    if (!gameQuery) return `Specify a game after \`${prefix}start\` (e.g. \`${prefix}start snake mp\`).`;
+    const cleanTokens = isMp ? tokens.slice(0, -1) : tokens;
+    const gameQuery = cleanTokens.join(' ');
+    if (!gameQuery) return `Specify a game after \`${prefix}start\` (e.g. \`${prefix}start football mp\`).`;
+
+    const first = cleanTokens[0]?.toLowerCase();
+    if (first === 'spelling' || first === 'spell') {
+      const lang = cleanTokens[1] || 'world';
+      const found = findGame(`spelling-${lang}`) || findGame('spelling-world')!;
+      return startGameSession(chatId, found, null, prefix, isMp, senderId, senderName, lang);
+    }
+    if (first === 'wordcross' || first === 'crossword') {
+      const lang = cleanTokens[1] || 'world';
+      const found = findGame(`wordcross-${lang}`) || findGame('wordcross-world')!;
+      return startGameSession(chatId, found, null, prefix, isMp, senderId, senderName, lang);
+    }
     const found = findGame(gameQuery);
     if (!found) {
       return `Game "${gameQuery}" not found. Send \`${prefix}games\` to list all ${GAMES_CATALOG.length} games.`;
@@ -1472,6 +1892,23 @@ Browse all 108: \`${prefix}games\``;
     ttt: 'ttt-classic',
     tictactoe: 'ttt-classic',
     snake: 'snake-classic',
+    snack: 'snake-snack',
+    snackgame: 'snake-snack',
+    naijasnack: 'snake-nigerian-feast',
+    football: 'football-striker',
+    soccer: 'football-striker',
+    penalty: 'football-striker',
+    dicecasino: 'dice-casino',
+    casino: 'dice-casino',
+    rolldice: 'dice-casino',
+    wordcross: 'wordcross-world',
+    crossword: 'wordcross-world',
+    spelling: 'spelling-world',
+    spell: 'spelling-world',
+    yoruba: 'spelling-yoruba',
+    igbo: 'spelling-igbo',
+    hausa: 'spelling-hausa',
+    pidgin: 'spelling-pidgin',
     '2048': '2048-classic',
     mine: 'mine-classic',
     minesweeper: 'mine-classic',
@@ -1486,13 +1923,21 @@ Browse all 108: \`${prefix}games\``;
   };
 
   if (cleanCmd in shortcutSlugs) {
-    const isMp = trimmed.toLowerCase() === 'mp' || trimmed.toLowerCase() === 'multi';
-    if (!isMp && trimmed && chatSessions.get(chatId)?.engine === findGame(shortcutSlugs[cleanCmd])?.engine) {
-      const moveRes = handleActiveGameReply(chatId, trimmed, prefix, senderId, senderName);
+    const tokens = trimmed ? trimmed.split(/\s+/) : [];
+    const last = tokens[tokens.length - 1]?.toLowerCase();
+    const isMp = last === 'mp' || last === 'multi' || last === 'multiplayer';
+    const remaining = (isMp ? tokens.slice(0, -1) : tokens).join(' ');
+
+    if (!isMp && remaining && chatSessions.get(chatId)?.engine === findGame(shortcutSlugs[cleanCmd])?.engine) {
+      const moveRes = handleActiveGameReply(chatId, remaining, prefix, senderId, senderName);
       if (moveRes) return moveRes;
     }
+    const langArg =
+      (cleanCmd === 'spelling' || cleanCmd === 'spell' || cleanCmd === 'wordcross' || cleanCmd === 'crossword') && remaining
+        ? remaining.toLowerCase()
+        : undefined;
     const game = findGame(shortcutSlugs[cleanCmd])!;
-    return startGameSession(chatId, game, null, prefix, isMp, senderId, senderName);
+    return startGameSession(chatId, game, null, prefix, isMp, senderId, senderName, langArg);
   }
 
   if (cleanCmd === 'wcg') {
@@ -1523,6 +1968,10 @@ function toPublicRoom(s: ChatSessionState): MultiplayerRoomPublic {
     s.status === 'lobby' && s.expiresAt
       ? Math.max(0, Math.ceil((s.expiresAt - Date.now()) / 1000))
       : 0;
+  const turnCountdownSeconds =
+    s.status === 'playing' && s.turnExpiresAt
+      ? Math.max(0, Math.ceil((s.turnExpiresAt - Date.now()) / 1000))
+      : 0;
   return {
     roomId: s.roomId,
     chatId: s.chatId,
@@ -1537,6 +1986,8 @@ function toPublicRoom(s: ChatSessionState): MultiplayerRoomPublic {
     expiresAt: s.expiresAt,
     countdownSeconds,
     turnIndex: s.turnIndex,
+    turnExpiresAt: s.turnExpiresAt,
+    turnCountdownSeconds,
     boardSummary: buildPlayingBoardMessage(s, '.'),
     lastMessage: s.lastMessage || '',
   };

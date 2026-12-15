@@ -112,6 +112,8 @@ export interface MultiplayerRoomPublic {
   expiresAt: number | null;
   countdownSeconds: number;
   turnIndex: number;
+  turnExpiresAt?: number | null;
+  turnCountdownSeconds?: number;
   boardSummary: string;
   lastMessage: string;
 }

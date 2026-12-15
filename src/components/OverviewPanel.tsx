@@ -7,6 +7,7 @@ import type {
   WhatsAppPublicState,
 } from '../types/wasbot';
 import { ALL_CAPABILITIES, CAPABILITY_CATEGORIES } from '../../shared/levanterCatalog';
+import { GAMES_CATALOG } from '../../shared/gamesCatalog';
 import { Plus, Search, Send, Terminal, Trash2 } from 'lucide-react';
 
 interface OverviewPanelProps {
@@ -140,7 +141,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
               Signed in as {currentUser.displayName} · {ALL_CAPABILITIES.length.toLocaleString()}+ Commands Ready
             </div>
             <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
-              Lightweight WhatsApp automation, 108 games, and Gemini AI in one hub.
+              Lightweight WhatsApp automation, {GAMES_CATALOG.length} games, and Gemini AI in one hub.
             </h1>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
               Link any WhatsApp account via QR scan or 8-digit phone pairing code, add custom commands on the fly, and run over {ALL_CAPABILITIES.length.toLocaleString()} Levanter commands, 3D games, and Gemini AI tools.
@@ -168,7 +169,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
               onClick={() => onNavigate('games')}
               className="px-4 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Open 108-Game Arcade
+              Open {GAMES_CATALOG.length}-Game Arcade
             </button>
           </div>
         </div>

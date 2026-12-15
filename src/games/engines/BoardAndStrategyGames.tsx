@@ -549,3 +549,291 @@ export const RpsEngine: React.FC<EngineProps> = ({ game, onScore }) => {
     </div>
   );
 };
+
+/* ==================== 4. FOOTBALL PENALTY SHOOTOUT ENGINE (30s CLOCK) ==================== */
+const GOAL_ZONES = [
+  { id: 1, label: 'Top-Left', short: '1 · TL' },
+  { id: 2, label: 'Top-Center', short: '2 · TC' },
+  { id: 3, label: 'Top-Right', short: '3 · TR' },
+  { id: 4, label: 'Bottom-Left', short: '4 · BL' },
+  { id: 5, label: 'Bottom-Right', short: '5 · BR' },
+];
+
+export const FootballEngine: React.FC<EngineProps> = ({ game, onScore }) => {
+  const totalRounds = Number(game.variantConfig.rounds || 5);
+  const keeperSkill = Number(game.variantConfig.keeperSkill || 0.45);
+  const [round, setRound] = useState(1);
+  const [goals, setGoals] = useState(0);
+  const [saves, setSaves] = useState(0);
+  const [keeperPos, setKeeperPos] = useState<number>(2);
+  const [ballPos, setBallPos] = useState<number | null>(null);
+  const [resultText, setResultText] = useState('Pick a corner (1–5) to take your penalty kick!');
+  const [finished, setFinished] = useState(false);
+  const [secondsLeft, setSecondsLeft] = useState(30);
+
+  const shootCorner = useCallback(
+    (zoneId: number) => {
+      if (finished) return;
+      const smartDive = Math.random() < keeperSkill ? zoneId : Math.floor(Math.random() * 5) + 1;
+      setKeeperPos(smartDive);
+      setBallPos(zoneId);
+      setSecondsLeft(30);
+
+      const scored = zoneId !== smartDive;
+      const nextGoals = scored ? goals + 1 : goals;
+      const nextSaves = scored ? saves : saves + 1;
+      if (scored) {
+        setGoals(nextGoals);
+        sfx.win();
+        onScore(nextGoals * 120);
+        setResultText(`GOOOAL! You buried corner #${zoneId}, keeper dove #${smartDive}!`);
+      } else {
+        setSaves(nextSaves);
+        sfx.fail();
+        setResultText(`SAVED! Keeper dove right to corner #${smartDive}!`);
+      }
+
+      if (round >= totalRounds) {
+        setFinished(true);
+      } else {
+        setRound((r) => r + 1);
+      }
+    },
+    [finished, goals, keeperSkill, onScore, round, saves, totalRounds]
+  );
+
+  useEffect(() => {
+    if (finished) return;
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          const autoZone = Math.floor(Math.random() * 5) + 1;
+          shootCorner(autoZone);
+          return 30;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [finished, shootCorner]);
+
+  const reset = () => {
+    setRound(1);
+    setGoals(0);
+    setSaves(0);
+    setKeeperPos(2);
+    setBallPos(null);
+    setFinished(false);
+    setSecondsLeft(30);
+    setResultText('Pick a corner (1–5) to take your penalty kick!');
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-4 w-full max-w-lg">
+      <div className="w-full flex items-center justify-between text-xs font-mono tabular-nums">
+        <span className="text-slate-700 dark:text-slate-200 font-semibold">
+          Kick {Math.min(round, totalRounds)}/{totalRounds} · Goals: <strong className="text-emerald-500">{goals}</strong> · Saves: <strong className="text-rose-500">{saves}</strong>
+        </span>
+        <span className={`px-2.5 py-1 rounded-lg font-bold border ${secondsLeft <= 8 ? 'bg-rose-500/15 border-rose-500/40 text-rose-500' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'}`}>
+          {secondsLeft}s Shot Clock
+        </span>
+      </div>
+
+      <div className="w-full rounded-2xl border-4 border-white/80 bg-gradient-to-b from-emerald-800 to-emerald-950 p-4 shadow-inner">
+        <div className="grid grid-cols-3 gap-2">
+          {GOAL_ZONES.slice(0, 3).map((z) => {
+            const hasKeeper = keeperPos === z.id;
+            const hasBall = ballPos === z.id;
+            return (
+              <button
+                key={z.id}
+                type="button"
+                disabled={finished}
+                onClick={() => shootCorner(z.id)}
+                className={`h-16 rounded-xl border-2 font-display font-bold text-xs flex flex-col items-center justify-center transition-all cursor-pointer ${
+                  hasBall
+                    ? 'bg-amber-400/25 border-amber-300 text-white'
+                    : 'bg-emerald-900/60 border-white/30 hover:border-amber-400 text-white'
+                }`}
+              >
+                <span>{z.short}</span>
+                <span className="text-base">{hasKeeper ? '🧤' : ''}{hasBall ? '⚽' : ''}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="grid grid-cols-2 gap-2 mt-2">
+          {GOAL_ZONES.slice(3).map((z) => {
+            const hasKeeper = keeperPos === z.id;
+            const hasBall = ballPos === z.id;
+            return (
+              <button
+                key={z.id}
+                type="button"
+                disabled={finished}
+                onClick={() => shootCorner(z.id)}
+                className={`h-16 rounded-xl border-2 font-display font-bold text-xs flex flex-col items-center justify-center transition-all cursor-pointer ${
+                  hasBall
+                    ? 'bg-amber-400/25 border-amber-300 text-white'
+                    : 'bg-emerald-900/60 border-white/30 hover:border-amber-400 text-white'
+                }`}
+              >
+                <span>{z.short}</span>
+                <span className="text-base">{hasKeeper ? '🧤' : ''}{hasBall ? '⚽' : ''}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <p className="text-sm font-medium text-slate-700 dark:text-slate-200 text-center">{resultText}</p>
+
+      {finished && (
+        <div className="flex items-center gap-3">
+          <span className="text-sm font-bold text-emerald-500">
+            Final Shootout: {goals} Goals in {totalRounds} Kicks!
+          </span>
+          <button
+            type="button"
+            onClick={reset}
+            className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+          >
+            Play Again
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* ==================== 5. DICE CASINO ENGINE (30s CLOCK) ==================== */
+export const DiceCasinoEngine: React.FC<EngineProps> = ({ game, onScore }) => {
+  const startChips = Number(game.variantConfig.startChips || 500);
+  const minBet = Number(game.variantConfig.minBet || 50);
+
+  const [chips, setChips] = useState(startChips);
+  const [wager, setWager] = useState(minBet);
+  const [dice, setDice] = useState<[number, number]>([3, 4]);
+  const [banner, setBanner] = useState('Place a bet (Low, Lucky 7, High, or Doubles) and roll!');
+  const [secondsLeft, setSecondsLeft] = useState(30);
+
+  const rollBet = useCallback(
+    (betType: 'low' | '7' | 'high' | 'doubles') => {
+      const stake = Math.min(wager, chips);
+      if (stake <= 0) return;
+      const d1 = Math.floor(Math.random() * 6) + 1;
+      const d2 = Math.floor(Math.random() * 6) + 1;
+      const total = d1 + d2;
+      setDice([d1, d2]);
+      setSecondsLeft(30);
+
+      let multiplier = 0;
+      if (betType === 'low' && total >= 2 && total <= 6) multiplier = 2;
+      if (betType === '7' && total === 7) multiplier = 4;
+      if (betType === 'high' && total >= 8 && total <= 12) multiplier = 2;
+      if (betType === 'doubles' && d1 === d2) multiplier = 5;
+
+      const delta = multiplier > 0 ? stake * (multiplier - 1) : -stake;
+      const nextChips = Math.max(0, chips + delta);
+      setChips(nextChips);
+
+      if (multiplier > 0) {
+        sfx.win();
+        onScore(nextChips);
+        setBanner(`Rolled ${d1} + ${d2} = ${total}! ${betType.toUpperCase()} hits ${multiplier}x (+${delta} chips)!`);
+      } else {
+        sfx.fail();
+        setBanner(`Rolled ${d1} + ${d2} = ${total}. House takes ${stake} chips.`);
+      }
+    },
+    [chips, onScore, wager]
+  );
+
+  useEffect(() => {
+    if (chips <= 0) return;
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          rollBet('7');
+          return 30;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [chips, rollBet]);
+
+  const resetTable = () => {
+    setChips(startChips);
+    setWager(minBet);
+    setDice([3, 4]);
+    setSecondsLeft(30);
+    setBanner('Fresh chips stacked — place your bet!');
+  };
+
+  return (
+    <div className="flex flex-col items-center gap-4 w-full max-w-lg">
+      <div className="w-full flex items-center justify-between text-xs font-mono tabular-nums">
+        <span className="text-slate-700 dark:text-slate-200 font-semibold">
+          Bankroll: <strong className="text-amber-500">{chips} chips</strong> · Bet: {Math.min(wager, chips)}
+        </span>
+        <span className={`px-2.5 py-1 rounded-lg font-bold border ${secondsLeft <= 8 ? 'bg-rose-500/15 border-rose-500/40 text-rose-500' : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'}`}>
+          {secondsLeft}s Spin Clock
+        </span>
+      </div>
+
+      <div className="w-full rounded-2xl border-4 border-amber-500/40 bg-emerald-950 p-6 flex items-center justify-center gap-6 shadow-inner">
+        {dice.map((val, i) => (
+          <div
+            key={i}
+            className="w-20 h-20 rounded-2xl bg-white text-slate-900 border-2 border-slate-300 shadow-lg flex items-center justify-center font-display font-extrabold text-4xl tabular-nums"
+          >
+            {val}
+          </div>
+        ))}
+      </div>
+
+      <div className="flex items-center gap-2 text-xs">
+        <span className="text-slate-500 dark:text-slate-400">Wager:</span>
+        {[minBet, minBet * 2, minBet * 4].map((amt) => (
+          <button
+            key={amt}
+            type="button"
+            onClick={() => setWager(amt)}
+            className={`px-3 py-1 rounded-lg font-mono font-semibold border cursor-pointer ${
+              wager === amt
+                ? 'bg-amber-500 border-amber-500 text-slate-950'
+                : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {amt}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 w-full">
+        <button type="button" disabled={chips <= 0} onClick={() => rollBet('low')} className="px-3 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer">
+          LOW (2–6) · 2x
+        </button>
+        <button type="button" disabled={chips <= 0} onClick={() => rollBet('7')} className="px-3 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer">
+          LUCKY 7 · 4x
+        </button>
+        <button type="button" disabled={chips <= 0} onClick={() => rollBet('high')} className="px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer">
+          HIGH (8–12) · 2x
+        </button>
+        <button type="button" disabled={chips <= 0} onClick={() => rollBet('doubles')} className="px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer">
+          DOUBLES · 5x
+        </button>
+      </div>
+
+      <p className="text-xs text-slate-600 dark:text-slate-300 text-center">{banner}</p>
+
+      {chips <= 0 && (
+        <button type="button" onClick={resetTable} className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold cursor-pointer">
+          Rebuy {startChips} Chips
+        </button>
+      )}
+    </div>
+  );
+};
+
