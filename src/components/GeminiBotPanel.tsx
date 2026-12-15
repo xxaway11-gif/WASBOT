@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import type { WhatsAppPublicState } from '../types/wasbot';
 import { ImagePlus, Send, Trash2 } from 'lucide-react';
 
@@ -37,6 +37,10 @@ export const GeminiBotPanel: React.FC<GeminiBotPanelProps> = ({
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [emblemFailed, setEmblemFailed] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setPersona(whatsapp.geminiSystemPrompt);
+  }, [whatsapp.geminiSystemPrompt]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -305,18 +309,30 @@ export const GeminiBotPanel: React.FC<GeminiBotPanelProps> = ({
 
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col gap-3">
             <h2 className="text-base font-display font-bold text-slate-900 dark:text-white">
-              WhatsApp AI Commands
+              Suggested AI Commands (Tap to Fill)
             </h2>
-            <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
-              <div>
+            <div className="flex flex-col gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <button
+                type="button"
+                onClick={() => setPrompt('Explain how Render keep-alive works in 3 bullets')}
+                className="text-left px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 hover:bg-emerald-500/10 border border-slate-200 dark:border-slate-800 cursor-pointer transition-colors"
+              >
                 <code className="font-mono text-emerald-600 dark:text-emerald-400">{whatsapp.prefix}gemini &lt;prompt&gt;</code> — Ask any question in chat
-              </div>
-              <div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrompt('Write a short welcome message for our WhatsApp group')}
+                className="text-left px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 hover:bg-emerald-500/10 border border-slate-200 dark:border-slate-800 cursor-pointer transition-colors"
+              >
                 <code className="font-mono text-emerald-600 dark:text-emerald-400">{whatsapp.prefix}ai &lt;prompt&gt;</code> — Quick alias for Gemini
-              </div>
-              <div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrompt('Translate "Welcome to WASBOT.io" to Spanish, French, and Yoruba')}
+                className="text-left px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 hover:bg-emerald-500/10 border border-slate-200 dark:border-slate-800 cursor-pointer transition-colors"
+              >
                 <code className="font-mono text-emerald-600 dark:text-emerald-400">{whatsapp.prefix}trt &lt;lang&gt; &lt;text&gt;</code> — Instant translation
-              </div>
+              </button>
             </div>
           </div>
         </div>

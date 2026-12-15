@@ -378,6 +378,11 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
     return { board: Array(sz * sz).fill(' '), turn: 'X', winner: null };
   });
 
+  const [snakeStepCount, setSnakeStepCount] = useState<number>(1);
+  const [snakeCmdInput, setSnakeCmdInput] = useState<string>('');
+  const snakeGrid = Math.min(13, Math.max(9, Number(cfg.grid || 11)));
+  const snakeWrap = Boolean(cfg.wrap);
+
   const [snakeState, setSnakeState] = useState<{
     body: Array<[number, number]>;
     dir: [number, number];
@@ -386,7 +391,7 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
   }>(() => ({
     body: [[4, 4], [3, 4], [2, 4]],
     dir: [1, 0],
-    food: [7, 4],
+    food: [Math.min(snakeGrid - 2, 8), 4],
     over: false,
   }));
 
@@ -962,8 +967,8 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
         }
       }
     } else if (game.engine === 'snake') {
-      const grid = 9;
-      const gap = 0.78;
+      const grid = snakeGrid;
+      const gap = grid > 11 ? 0.64 : grid > 9 ? 0.7 : 0.78;
       const offset = ((grid - 1) * gap) / 2;
       for (let y = 0; y < grid; y++) {
         for (let x = 0; x < grid; x++) {
@@ -1281,31 +1286,58 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
     rollCasinoBet,
   ]);
 
-  const moveSnake = useCallback((dx: number, dy: number) => {
+  const moveSnake = useCallback((dx: number, dy: number, steps = 1) => {
     resetTurnTimer();
     setSnakeState((prev) => {
       if (prev.over) return prev;
-      const grid = 9;
-      const nx = prev.body[0][0] + dx;
-      const ny = prev.body[0][1] + dy;
-      if (nx < 0 || nx >= grid || ny < 0 || ny >= grid || prev.body.some(([bx, by]) => bx === nx && by === ny)) {
+      const grid = snakeGrid;
+      let body = prev.body;
+      let food = prev.food;
+      let totalBonus = 0;
+      let crashed = false;
+      const clampedSteps = Math.max(1, Math.min(20, steps));
+
+      for (let step = 0; step < clampedSteps; step++) {
+        let nx = body[0][0] + dx;
+        let ny = body[0][1] + dy;
+        if (snakeWrap) {
+          nx = (nx + grid) % grid;
+          ny = (ny + grid) % grid;
+        } else if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) {
+          crashed = true;
+          break;
+        }
+        if (body.some(([bx, by]) => bx === nx && by === ny)) {
+          crashed = true;
+          break;
+        }
+        const nextBody: Array<[number, number]> = [[nx, ny], ...body];
+        if (nx === food[0] && ny === food[1]) {
+          totalBonus += 25;
+          food = [Math.floor(Math.random() * grid), Math.floor(Math.random() * grid)];
+        } else {
+          nextBody.pop();
+        }
+        body = nextBody;
+      }
+
+      if (crashed) {
         playTone(180, 0.25);
         setHudText(snackMode ? '3D Snack Rush Over! Click Restart.' : '3D Serpent Game Over! Click Restart.');
-        return { ...prev, over: true };
+        return { ...prev, body, food, over: true };
       }
-      const nextBody: Array<[number, number]> = [[nx, ny], ...prev.body];
-      let nextFood = prev.food;
-      if (nx === prev.food[0] && ny === prev.food[1]) {
+
+      if (totalBonus > 0) {
         playTone(680, 0.08);
-        reportScore(score + 25);
-        setHudText(snackMode ? `Snack devoured! Score: ${score + 25}` : `Yum! Score: ${score + 25}`);
-        nextFood = [Math.floor(Math.random() * grid), Math.floor(Math.random() * grid)];
+        reportScore(score + totalBonus);
+        setHudText(snackMode ? `Snack devoured! Score: ${score + totalBonus}` : `Yum! Score: ${score + totalBonus}`);
       } else {
-        nextBody.pop();
+        setHudText(`Moved ${clampedSteps} step${clampedSteps > 1 ? 's' : ''} (${grid}×${grid} 3D arena)`);
       }
-      return { body: nextBody, dir: [dx, dy], food: nextFood, over: false };
+
+      return { body, dir: [dx, dy], food, over: false };
     });
-  }, [reportScore, resetTurnTimer, score, snackMode]);
+  }, [reportScore, resetTurnTimer, score, snackMode, snakeGrid, snakeWrap]);
 
   const slide2048 = useCallback((dir: 'up' | 'down' | 'left' | 'right') => {
     resetTurnTimer();
@@ -1732,26 +1764,93 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
 
         {/* Bottom Interactive Dock inside 3D Viewport */}
         {(game.engine === 'snake' || game.engine === '2048') && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/95 border border-slate-700">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/95 border border-slate-700 max-w-[95%]">
+            {game.engine === 'snake' && (
+              <div className="flex items-center gap-1 mr-1 border-r border-slate-700 pr-2">
+                {[1, 2, 3, 5].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setSnakeStepCount(n)}
+                    className={`px-2 py-1 rounded text-[11px] font-mono font-bold cursor-pointer ${
+                      snakeStepCount === n ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    ×{n}
+                  </button>
+                ))}
+              </div>
+            )}
             {(['left', 'up', 'down', 'right'] as const).map((d) => (
               <button
                 key={d}
                 type="button"
                 onClick={() => {
                   if (game.engine === 'snake') {
-                    if (d === 'up') moveSnake(0, -1);
-                    else if (d === 'down') moveSnake(0, 1);
-                    else if (d === 'left') moveSnake(-1, 0);
-                    else moveSnake(1, 0);
+                    if (d === 'up') moveSnake(0, -1, snakeStepCount);
+                    else if (d === 'down') moveSnake(0, 1, snakeStepCount);
+                    else if (d === 'left') moveSnake(-1, 0, snakeStepCount);
+                    else moveSnake(1, 0, snakeStepCount);
                   } else {
                     slide2048(d);
                   }
                 }}
                 className="px-3 py-1.5 rounded bg-slate-800 hover:bg-emerald-600 text-xs font-bold text-white uppercase cursor-pointer"
               >
-                {d}
+                {d}{game.engine === 'snake' && snakeStepCount > 1 ? ` ×${snakeStepCount}` : ''}
               </button>
             ))}
+            {game.engine === 'snake' && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = snakeCmdInput.trim().toLowerCase().replace(/×/g, 'x');
+                  const match = clean.match(/^(up|down|left|right|u|d|l|r)(?:[x*\s](\d+))?$/);
+                  if (match) {
+                    const count = match[2] ? Number(match[2]) : snakeStepCount;
+                    const k = match[1];
+                    if (k === 'up' || k === 'u') moveSnake(0, -1, count);
+                    else if (k === 'down' || k === 'd') moveSnake(0, 1, count);
+                    else if (k === 'left' || k === 'l') moveSnake(-1, 0, count);
+                    else moveSnake(1, 0, count);
+                    setSnakeCmdInput('');
+                  }
+                }}
+                className="flex items-center gap-1 ml-1"
+              >
+                <input
+                  type="text"
+                  value={snakeCmdInput}
+                  onChange={(e) => setSnakeCmdInput(e.target.value)}
+                  placeholder="up×3"
+                  className="w-20 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-xs font-mono text-white placeholder:text-slate-400"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 rounded bg-emerald-600 text-[11px] font-bold text-white cursor-pointer"
+                >
+                  Go
+                </button>
+              </form>
+            )}
+            {game.engine === 'snake' && snakeState.over && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSnakeState({
+                    body: [[4, 4], [3, 4], [2, 4]],
+                    dir: [1, 0],
+                    food: [Math.min(snakeGrid - 2, 8), 4],
+                    over: false,
+                  });
+                  resetTurnTimer();
+                  setHudText(`3D Snake restarted (${snakeGrid}×${snakeGrid})!`);
+                }}
+                className="px-2.5 py-1 rounded bg-amber-500 text-slate-950 text-[11px] font-bold cursor-pointer"
+              >
+                Restart
+              </button>
+            )}
           </div>
         )}
 

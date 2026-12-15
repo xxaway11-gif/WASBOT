@@ -27,15 +27,27 @@ interface OverviewPanelProps {
   onDeleteCustomCommand: (trigger: string) => Promise<void>;
 }
 
-const QUICK_COMMANDS = [
-  '.alive',
-  '.menu',
-  '.help',
-  '.list',
-  '.mp snake',
-  '.enter',
-  '.mycmds',
-  '.viewdelettext',
+const SUGGESTED_COMMANDS = [
+  'antivv',
+  'antivvoicenote',
+  'antivvideo',
+  'antirestordeletedvoicenote',
+  'antirestordeletedvideo',
+  'antirestordeletedchatsticker',
+  'antiunblockself',
+  'anticannotblockme',
+  'antusercannotblockme',
+  'antoldchatsync',
+  'antnewchatsync',
+  'antsyncandrestorallchatold&new',
+  'antrestoralldeletedchatandsync',
+  'vv',
+  'viewdelettext',
+  'restoredelettext',
+  'alive',
+  'menu',
+  'mp snake',
+  'enter',
 ];
 
 export const OverviewPanel: React.FC<OverviewPanelProps> = ({
@@ -50,6 +62,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
   onDeleteCustomCommand,
 }) => {
   const [cmdInput, setCmdInput] = useState('');
+  const [cmdFocused, setCmdFocused] = useState(false);
   const [cmdBusy, setCmdBusy] = useState(false);
   const [lastReply, setLastReply] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
@@ -68,6 +81,38 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
 
   const activePlugins = whatsapp.plugins.filter((p) => p.enabled).length;
 
+  const liveSuggestions = useMemo(() => {
+    const raw = cmdInput.trim().replace(/^[.!/#]+/, '').toLowerCase();
+    const customMatches = whatsapp.customCommands
+      .filter((c) => !raw || c.trigger.toLowerCase().includes(raw) || c.description.toLowerCase().includes(raw))
+      .map((c) => ({
+        cmd: c.trigger,
+        usage: c.trigger,
+        description: c.description,
+      }));
+    const builtinMatches = ALL_CAPABILITIES.filter((c) => {
+      if (!raw) {
+        return SUGGESTED_COMMANDS.includes(c.cmd);
+      }
+      return (
+        c.cmd.toLowerCase().includes(raw) ||
+        c.aliases.some((a) => a.toLowerCase().includes(raw)) ||
+        c.description.toLowerCase().includes(raw)
+      );
+    }).map((c) => ({
+      cmd: c.cmd,
+      usage: c.usage,
+      description: c.description,
+    }));
+    const merged = [...customMatches, ...builtinMatches];
+    const seen = new Set<string>();
+    return merged.filter((item) => {
+      if (seen.has(item.cmd)) return false;
+      seen.add(item.cmd);
+      return true;
+    }).slice(0, 8);
+  }, [cmdInput, whatsapp.customCommands]);
+
   const filteredCapabilities = useMemo(() => {
     const q = cmdSearch.trim().toLowerCase();
     return ALL_CAPABILITIES.filter((c) => {
@@ -85,7 +130,8 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
     const text = (raw ?? cmdInput).trim();
     if (!text || cmdBusy) return;
     setCmdBusy(true);
-    if (!raw) setCmdInput('');
+    setCmdFocused(false);
+    setCmdInput('');
     try {
       const reply = await onRunCommand(text);
       setLastReply(reply);
@@ -237,63 +283,112 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
       {/* Live Command Sandbox & 1,000+ Command Directory / Plugins */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col gap-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Terminal className="w-4 h-4 text-emerald-500" />
               <h2 className="text-lg font-display font-bold text-slate-900 dark:text-white">
                 Bot Command Tester
               </h2>
             </div>
-            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-              Prefix: {whatsapp.prefix} or none
+            <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
+              Auto-Sync · {whatsapp.prefix}
             </span>
           </div>
 
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Simple typing supported: use <code className="font-mono">.</code>, <code className="font-mono">!</code>, <code className="font-mono">/</code>, or type shortcuts like <code className="font-mono">menu</code> or <code className="font-mono">start snake</code> directly.
+            Tap any suggested command below or type a command — it auto-syncs and responds right away without saving.
           </p>
 
-          <div className="flex flex-wrap gap-1.5">
-            {QUICK_COMMANDS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                onClick={() => void submitCommand(q)}
-                className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400 font-mono text-xs text-slate-700 dark:text-slate-300 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {q}
-              </button>
-            ))}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <span>Suggested Commands (Tap to Run)</span>
+              {whatsapp.protection && (
+                <span className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {whatsapp.protection.syncedChatsCount} chats synced · {whatsapp.protection.viewOnceUnlockedCount} VV
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5 max-h-[124px] overflow-y-auto pr-1">
+              {SUGGESTED_COMMANDS.map((cmdSlug) => {
+                const fullCmd = cmdSlug.includes(' ') ? `${whatsapp.prefix}${cmdSlug}` : `${whatsapp.prefix}${cmdSlug}`;
+                return (
+                  <button
+                    key={cmdSlug}
+                    type="button"
+                    disabled={cmdBusy}
+                    onClick={() => void submitCommand(fullCmd)}
+                    className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-emerald-500/15 hover:text-emerald-600 dark:hover:text-emerald-400 border border-transparent hover:border-emerald-500/30 font-mono text-xs text-slate-700 dark:text-slate-300 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
+                  >
+                    {fullCmd}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitCommand();
-            }}
-            className="flex gap-2"
-          >
-            <input
-              type="text"
-              value={cmdInput}
-              onChange={(e) => setCmdInput(e.target.value)}
-              placeholder="Type menu, start snake, .calc 12*8, .find qr..."
-              className="flex-1 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
-            />
-            <button
-              type="submit"
-              disabled={cmdBusy}
-              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          <div className="relative">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void submitCommand();
+              }}
+              className="flex gap-2"
             >
-              <Send className="w-3.5 h-3.5" />
-              Run
-            </button>
-          </form>
+              <input
+                type="text"
+                value={cmdInput}
+                onFocus={() => setCmdFocused(true)}
+                onBlur={() => setTimeout(() => setCmdFocused(false), 180)}
+                onChange={(e) => {
+                  setCmdInput(e.target.value);
+                  setCmdFocused(true);
+                }}
+                placeholder="Type .antivv, .antoldchatsync, menu, or tap a suggestion..."
+                className="flex-1 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+              />
+              <button
+                type="submit"
+                disabled={cmdBusy}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Run
+              </button>
+            </form>
+
+            {cmdFocused && liveSuggestions.length > 0 && (
+              <div className="absolute left-0 right-0 top-full mt-1.5 z-20 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {liveSuggestions.map((s) => (
+                  <button
+                    key={s.cmd}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      void submitCommand(`${whatsapp.prefix}${s.cmd}`);
+                    }}
+                    className="w-full px-3.5 py-2 text-left hover:bg-emerald-500/10 flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono text-xs font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                        {whatsapp.prefix}{s.cmd}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {s.description}
+                      </div>
+                    </div>
+                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                      Tap to run
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 min-h-[180px] max-h-[280px] overflow-y-auto font-mono text-xs whitespace-pre-wrap text-slate-800 dark:text-slate-200">
             {cmdBusy
-              ? 'Processing command...'
-              : lastReply || 'Command output will appear here. Click any command on the right to test it immediately.'}
+              ? 'Auto-syncing & running command...'
+              : lastReply || 'Command output will appear here. Tap any suggested command above or on the right to run immediately.'}
           </div>
         </div>
 
@@ -369,7 +464,12 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
 
               <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[340px] overflow-y-auto pr-1">
                 {filteredCapabilities.map((item) => (
-                  <div key={item.id} className="py-2.5 flex items-center justify-between gap-3">
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => void submitCommand(`${whatsapp.prefix}${item.cmd}`)}
+                    className="w-full py-2.5 px-2 -mx-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/60 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                  >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
                         <code className="font-mono text-emerald-600 dark:text-emerald-400">
@@ -392,14 +492,10 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
                         {item.description}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void submitCommand(`${whatsapp.prefix}${item.cmd}`)}
-                      className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 whitespace-nowrap"
-                    >
-                      Test
-                    </button>
-                  </div>
+                    <span className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 shrink-0 whitespace-nowrap">
+                      Tap to Run
+                    </span>
+                  </button>
                 ))}
               </div>
             </>

@@ -7,7 +7,16 @@ import { createServer as createViteServer } from 'vite';
 import { KeepAliveEngine } from './server/keepAlive.ts';
 import { WhatsAppBotManager } from './server/whatsappManager.ts';
 import { askGemini } from './server/geminiService.ts';
-import { GAMES_CATALOG, GAME_CATEGORIES } from './shared/gamesCatalog.ts';
+import {
+  GAMES_CATALOG,
+  GAME_CATEGORIES,
+  generateAutoGame,
+  normalizeGameLevel,
+  parseGameLevelInput,
+  type GameDefinition,
+  type GameEngineType,
+  type GameLevel,
+} from './shared/gamesCatalog.ts';
 import {
   listWebMultiplayerRooms,
   createWebMultiplayerRoom,
@@ -328,7 +337,7 @@ async function bootstrap() {
     res.json({ ok: true, record, status: keepAlive.getStatus() });
   });
 
-  // Games Catalog Endpoint
+  // Games Catalog, Random & Auto-Generated Game Endpoints
   app.get('/api/games', (_req, res) => {
     res.json({
       total: GAMES_CATALOG.length,
@@ -337,7 +346,24 @@ async function bootstrap() {
     });
   });
 
-  // Unlimited Multiplayer Rooms (40s .enter countdown)
+  app.get('/api/games/random', (req, res) => {
+    const levelQuery = typeof req.query?.level === 'string' ? parseGameLevelInput(req.query.level) : null;
+    const pool = levelQuery
+      ? GAMES_CATALOG.filter((g) => normalizeGameLevel(g.difficulty) === levelQuery)
+      : GAMES_CATALOG;
+    const pick = pool[Math.floor(Math.random() * pool.length)] || GAMES_CATALOG[0];
+    res.json({ ok: true, game: pick, level: normalizeGameLevel(pick.difficulty) });
+  });
+
+  app.post('/api/games/autogen', (req, res) => {
+    const levelRaw = typeof req.body?.level === 'string' ? req.body.level : undefined;
+    const engineRaw = typeof req.body?.engine === 'string' ? (req.body.engine as GameEngineType) : undefined;
+    const parsedLevel: GameLevel | undefined = levelRaw ? parseGameLevelInput(levelRaw) || undefined : undefined;
+    const game = generateAutoGame({ level: parsedLevel, engine: engineRaw });
+    res.json({ ok: true, game });
+  });
+
+  // Unlimited Multiplayer Rooms (40s .enter countdown + Multi-User Setup)
   app.get('/api/multiplayer/rooms', (_req, res) => {
     res.json({ ok: true, rooms: listWebMultiplayerRooms() });
   });
@@ -347,7 +373,25 @@ async function bootstrap() {
       const gameSlug = typeof req.body?.gameSlug === 'string' ? req.body.gameSlug : 'ttt-classic';
       const hostName = typeof req.body?.hostName === 'string' ? req.body.hostName : 'Host';
       const mode = req.body?.mode === 'solo' ? 'solo' : 'multiplayer';
-      const room = createWebMultiplayerRoom(gameSlug, hostName, mode);
+      const difficulty =
+        typeof req.body?.difficulty === 'string'
+          ? parseGameLevelInput(req.body.difficulty) || undefined
+          : undefined;
+      const skipSetup = typeof req.body?.skipSetup === 'boolean' ? req.body.skipSetup : true;
+      const playerNames = Array.isArray(req.body?.playerNames)
+        ? req.body.playerNames.filter((n: unknown): n is string => typeof n === 'string' && n.trim().length > 0)
+        : undefined;
+      const customGame =
+        req.body?.customGame && typeof req.body.customGame === 'object' && typeof req.body.customGame.slug === 'string'
+          ? (req.body.customGame as GameDefinition)
+          : undefined;
+
+      const room = createWebMultiplayerRoom(gameSlug, hostName, mode, {
+        difficulty,
+        skipSetup,
+        playerNames,
+        customGame,
+      });
       res.json({ ok: true, room });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to create room' });

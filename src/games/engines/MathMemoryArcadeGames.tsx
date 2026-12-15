@@ -260,32 +260,135 @@ export const MathEngine: React.FC<EngineProps> = ({ game, onScore }) => {
 };
 
 /* ==================== 9. SNAKE ENGINE ==================== */
+function parseStepMoves(raw: string): Array<[number, number]> {
+  const tokens = raw
+    .trim()
+    .toLowerCase()
+    .replace(/×/g, 'x')
+    .split(/[\s,;]+/)
+    .filter(Boolean);
+  const dirs: Record<string, [number, number]> = {
+    u: [0, -1], up: [0, -1], north: [0, -1], n: [0, -1], w: [0, -1],
+    d: [0, 1], down: [0, 1], south: [0, 1], s: [0, 1],
+    l: [-1, 0], left: [-1, 0], west: [-1, 0], a: [-1, 0],
+    r: [1, 0], right: [1, 0], east: [1, 0],
+  };
+  const out: Array<[number, number]> = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const m = t.match(/^([a-z]+)(?:[x*](\d+))?$/);
+    if (!m) continue;
+    const vec = dirs[m[1]];
+    if (!vec) continue;
+    let count = m[2] ? Number(m[2]) : 1;
+    if (!m[2] && i + 1 < tokens.length && /^\d+$/.test(tokens[i + 1])) {
+      count = Number(tokens[i + 1]);
+      i++;
+    }
+    const clamped = Math.max(1, Math.min(20, count));
+    for (let k = 0; k < clamped; k++) out.push(vec);
+  }
+  return out;
+}
+
 export const SnakeEngine: React.FC<EngineProps> = ({ game, onScore }) => {
-  const grid = Number(game.variantConfig.grid || 16);
-  const speedMs = Number(game.variantConfig.speedMs || 130);
+  const grid = Number(game.variantConfig.grid || 14);
+  const speedMs = Number(game.variantConfig.speedMs || 140);
   const wrap = Boolean(game.variantConfig.wrap);
 
   const [snake, setSnake] = useState<Array<[number, number]>>([[5, 5], [4, 5], [3, 5]]);
-  const [food, setFood] = useState<[number, number]>([10, 8]);
+  const [food, setFood] = useState<[number, number]>([Math.min(grid - 2, 10), Math.min(grid - 2, 8)]);
   const [dir, setDir] = useState<[number, number]>([1, 0]);
   const dirRef = useRef<[number, number]>([1, 0]);
   const [running, setRunning] = useState(true);
   const [gameOver, setGameOver] = useState(false);
   const [score, setScore] = useState(0);
+  const [stepCount, setStepCount] = useState(3);
+  const [cmdInput, setCmdInput] = useState('');
 
-  const changeDir = useCallback((nx: number, ny: number) => {
-    const [cx, cy] = dirRef.current;
-    if (cx + nx === 0 && cy + ny === 0) return;
-    dirRef.current = [nx, ny];
-    setDir([nx, ny]);
-  }, []);
+  const applySteps = useCallback(
+    (steps: Array<[number, number]>) => {
+      if (steps.length === 0 || gameOver) return;
+      setSnake((prev) => {
+        let curSnake = prev;
+        let curFood = food;
+        let curScore = score;
+        let crashed = false;
+        let lastDir = dirRef.current;
+
+        for (const [dx, dy] of steps) {
+          if (lastDir[0] + dx === 0 && lastDir[1] + dy === 0 && curSnake.length > 1) {
+            continue;
+          }
+          lastDir = [dx, dy];
+          let nx = curSnake[0][0] + dx;
+          let ny = curSnake[0][1] + dy;
+          if (wrap) {
+            nx = (nx + grid) % grid;
+            ny = (ny + grid) % grid;
+          } else if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) {
+            crashed = true;
+            break;
+          }
+          if (curSnake.some(([sx, sy]) => sx === nx && sy === ny)) {
+            crashed = true;
+            break;
+          }
+          const nextSnake: Array<[number, number]> = [[nx, ny], ...curSnake];
+          if (nx === curFood[0] && ny === curFood[1]) {
+            curScore += 10;
+            curFood = [Math.floor(Math.random() * grid), Math.floor(Math.random() * grid)];
+          } else {
+            nextSnake.pop();
+          }
+          curSnake = nextSnake;
+        }
+
+        dirRef.current = lastDir;
+        setDir(lastDir);
+        if (curFood[0] !== food[0] || curFood[1] !== food[1]) {
+          setFood(curFood);
+        }
+        if (curScore !== score) {
+          sfx.win();
+          setScore(curScore);
+          onScore(curScore);
+        } else if (!crashed) {
+          sfx.move();
+        }
+        if (crashed) {
+          setGameOver(true);
+          sfx.fail();
+        }
+        return curSnake;
+      });
+    },
+    [food, gameOver, grid, onScore, score, wrap]
+  );
+
+  const changeDir = useCallback(
+    (nx: number, ny: number, repeat = 1) => {
+      if (repeat > 1) {
+        const list: Array<[number, number]> = [];
+        for (let i = 0; i < repeat; i++) list.push([nx, ny]);
+        applySteps(list);
+        return;
+      }
+      const [cx, cy] = dirRef.current;
+      if (cx + nx === 0 && cy + ny === 0) return;
+      dirRef.current = [nx, ny];
+      setDir([nx, ny]);
+    },
+    [applySteps]
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowUp' || e.key === 'w') { e.preventDefault(); changeDir(0, -1); }
-      if (e.key === 'ArrowDown' || e.key === 's') { e.preventDefault(); changeDir(0, 1); }
-      if (e.key === 'ArrowLeft' || e.key === 'a') { e.preventDefault(); changeDir(-1, 0); }
-      if (e.key === 'ArrowRight' || e.key === 'd') { e.preventDefault(); changeDir(1, 0); }
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'ArrowUp' || e.key === 'w') { e.preventDefault(); changeDir(0, -1, 1); }
+      if (e.key === 'ArrowDown' || e.key === 's') { e.preventDefault(); changeDir(0, 1, 1); }
+      if (e.key === 'ArrowLeft' || e.key === 'a') { e.preventDefault(); changeDir(-1, 0, 1); }
+      if (e.key === 'ArrowRight' || e.key === 'd') { e.preventDefault(); changeDir(1, 0, 1); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -294,40 +397,10 @@ export const SnakeEngine: React.FC<EngineProps> = ({ game, onScore }) => {
   useEffect(() => {
     if (!running || gameOver) return;
     const timer = setInterval(() => {
-      setSnake((prev) => {
-        const [dx, dy] = dirRef.current;
-        let nx = prev[0][0] + dx;
-        let ny = prev[0][1] + dy;
-        if (wrap) {
-          nx = (nx + grid) % grid;
-          ny = (ny + grid) % grid;
-        } else if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) {
-          setGameOver(true);
-          sfx.fail();
-          return prev;
-        }
-        if (prev.some(([sx, sy]) => sx === nx && sy === ny)) {
-          setGameOver(true);
-          sfx.fail();
-          return prev;
-        }
-        const nextSnake: Array<[number, number]> = [[nx, ny], ...prev];
-        if (nx === food[0] && ny === food[1]) {
-          sfx.win();
-          setScore((s) => {
-            const ns = s + 10;
-            onScore(ns);
-            return ns;
-          });
-          setFood([Math.floor(Math.random() * grid), Math.floor(Math.random() * grid)]);
-        } else {
-          nextSnake.pop();
-        }
-        return nextSnake;
-      });
+      applySteps([dirRef.current]);
     }, speedMs);
     return () => clearInterval(timer);
-  }, [food, gameOver, grid, onScore, running, speedMs, wrap]);
+  }, [applySteps, gameOver, running, speedMs]);
 
   const reset = () => {
     setSnake([[5, 5], [4, 5], [3, 5]]);
@@ -339,20 +412,37 @@ export const SnakeEngine: React.FC<EngineProps> = ({ game, onScore }) => {
     setRunning(true);
   };
 
+  const handleCmdSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const steps = parseStepMoves(cmdInput);
+    if (steps.length > 0) {
+      applySteps(steps);
+      setCmdInput('');
+    }
+  };
+
   return (
-    <div className="flex flex-col items-center gap-3">
-      <div className="flex items-center gap-4 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+    <div className="flex flex-col items-center gap-3 w-full max-w-md">
+      <div className="flex flex-wrap items-center justify-center gap-3 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
         <span>Score: <strong className="text-emerald-500">{score}</strong></span>
+        <span>Grid: {grid}×{grid}</span>
         <span>Mode: {wrap ? 'Portal Wrap' : 'Solid Walls'}</span>
         <span>Dir: {dir[0] === 1 ? 'Right' : dir[0] === -1 ? 'Left' : dir[1] === 1 ? 'Down' : 'Up'}</span>
+        <button
+          type="button"
+          onClick={() => setRunning((r) => !r)}
+          className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-bold text-slate-800 dark:text-white cursor-pointer"
+        >
+          {running ? 'Pause Auto' : 'Resume Auto'}
+        </button>
       </div>
 
       <div
-        className="grid bg-slate-900 border border-slate-700 rounded-xl p-1"
+        className="grid bg-slate-900 border-2 border-emerald-500/40 rounded-xl p-1.5 shadow-lg"
         style={{
           gridTemplateColumns: `repeat(${grid}, minmax(0, 1fr))`,
-          width: 'min(340px, 84vw)',
-          height: 'min(340px, 84vw)',
+          width: 'min(420px, 88vw)',
+          height: 'min(420px, 88vw)',
         }}
       >
         {Array.from({ length: grid * grid }, (_, idx) => {
@@ -371,26 +461,73 @@ export const SnakeEngine: React.FC<EngineProps> = ({ game, onScore }) => {
                   ? 'bg-emerald-600/80'
                   : isFood
                   ? 'bg-amber-400'
-                  : 'bg-slate-900'
+                  : (x + y) % 2 === 0
+                  ? 'bg-slate-900'
+                  : 'bg-slate-950'
               }`}
             />
           );
         })}
       </div>
 
-      <div className="grid grid-cols-3 gap-1.5 sm:hidden">
-        <div />
-        <button type="button" onClick={() => changeDir(0, -1)} className="px-3 py-2 rounded bg-slate-800 text-white text-xs">Up</button>
-        <div />
-        <button type="button" onClick={() => changeDir(-1, 0)} className="px-3 py-2 rounded bg-slate-800 text-white text-xs">Left</button>
-        <button type="button" onClick={() => changeDir(0, 1)} className="px-3 py-2 rounded bg-slate-800 text-white text-xs">Down</button>
-        <button type="button" onClick={() => changeDir(1, 0)} className="px-3 py-2 rounded bg-slate-800 text-white text-xs">Right</button>
+      {/* Multi-Step Selector + Direction Controls (up×3 etc.) */}
+      <div className="flex flex-col items-center gap-2 w-full">
+        <div className="flex items-center gap-1.5 text-xs">
+          <span className="font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Step Boost:</span>
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => setStepCount(n)}
+              className={`px-2.5 py-1 rounded-md font-mono font-bold cursor-pointer ${
+                stepCount === n
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+              }`}
+            >
+              ×{n}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          <div />
+          <button type="button" onClick={() => changeDir(0, -1, stepCount)} className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer">
+            UP{stepCount > 1 ? ` ×${stepCount}` : ''}
+          </button>
+          <div />
+          <button type="button" onClick={() => changeDir(-1, 0, stepCount)} className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer">
+            LEFT{stepCount > 1 ? ` ×${stepCount}` : ''}
+          </button>
+          <button type="button" onClick={() => changeDir(0, 1, stepCount)} className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer">
+            DOWN{stepCount > 1 ? ` ×${stepCount}` : ''}
+          </button>
+          <button type="button" onClick={() => changeDir(1, 0, stepCount)} className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-emerald-600 text-white text-xs font-bold cursor-pointer">
+            RIGHT{stepCount > 1 ? ` ×${stepCount}` : ''}
+          </button>
+        </div>
+
+        <form onSubmit={handleCmdSubmit} className="flex items-center gap-2 w-full">
+          <input
+            type="text"
+            value={cmdInput}
+            onChange={(e) => setCmdInput(e.target.value)}
+            placeholder="WhatsApp move: up×3, down×2, right×4..."
+            className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+          />
+          <button
+            type="submit"
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+          >
+            Run Move
+          </button>
+        </form>
       </div>
 
       {gameOver && (
         <div className="flex items-center gap-3">
-          <span className="text-sm font-semibold text-slate-900 dark:text-white">Game Over · Score {score}</span>
-          <button type="button" onClick={reset} className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">
+          <span className="text-sm font-bold text-slate-900 dark:text-white">Game Over · Score {score}</span>
+          <button type="button" onClick={reset} className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer">
             Play Again
           </button>
         </div>

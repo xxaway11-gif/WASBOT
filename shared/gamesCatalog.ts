@@ -25,6 +25,8 @@ export type GameCategory =
   | 'Arcade & Reflex'
   | 'Sports & Casino';
 
+export type GameLevel = 'Easy' | 'Mid' | 'Hard';
+
 export interface GameDefinition {
   id: number;
   slug: string;
@@ -34,6 +36,81 @@ export interface GameDefinition {
   difficulty: 'Easy' | 'Medium' | 'Hard';
   description: string;
   variantConfig: Record<string, string | number | boolean>;
+  generated?: boolean;
+}
+
+export function normalizeGameLevel(diff: string | undefined | null): GameLevel {
+  const low = String(diff || '').trim().toLowerCase();
+  if (low === 'hard' || low === 'pro' || low === 'expert') return 'Hard';
+  if (low === 'mid' || low === 'medium' || low === 'normal') return 'Mid';
+  return 'Easy';
+}
+
+export function parseGameLevelInput(token: string | undefined | null): GameLevel | null {
+  const low = String(token || '').trim().toLowerCase();
+  if (low === 'easy' || low === 'ez' || low === 'beginner') return 'Easy';
+  if (low === 'mid' || low === 'medium' || low === 'med' || low === 'normal') return 'Mid';
+  if (low === 'hard' || low === 'pro' || low === 'expert' || low === 'insane') return 'Hard';
+  return null;
+}
+
+export function levelToCatalogDifficulty(level: GameLevel): 'Easy' | 'Medium' | 'Hard' {
+  if (level === 'Mid') return 'Medium';
+  return level;
+}
+
+export function applyDifficultyToConfig(
+  engine: GameEngineType,
+  baseConfig: Record<string, string | number | boolean>,
+  level: GameLevel
+): Record<string, string | number | boolean> {
+  const cfg = { ...baseConfig };
+  if (engine === 'snake') {
+    if (level === 'Easy') {
+      cfg.grid = Math.max(12, Number(cfg.grid || 12));
+      cfg.wrap = true;
+      cfg.speedMs = 175;
+    } else if (level === 'Mid') {
+      cfg.grid = Math.max(12, Number(cfg.grid || 12));
+      cfg.wrap = false;
+      cfg.speedMs = 130;
+    } else {
+      cfg.grid = Math.max(14, Number(cfg.grid || 14));
+      cfg.wrap = false;
+      cfg.speedMs = 90;
+    }
+  } else if (engine === 'tictactoe') {
+    cfg.smartAi = level !== 'Easy';
+    if (level === 'Hard' && Number(cfg.size || 3) < 4) {
+      cfg.size = 4;
+      cfg.winLen = 4;
+    } else if (level === 'Easy') {
+      cfg.size = Number(baseConfig.size || 3);
+      cfg.winLen = Number(baseConfig.winLen || cfg.size);
+    }
+  } else if (engine === 'hangman') {
+    cfg.lives = level === 'Easy' ? 8 : level === 'Mid' ? 6 : 4;
+  } else if (engine === 'minesweeper') {
+    const baseSize = Number(baseConfig.size || 8);
+    cfg.size = level === 'Easy' ? Math.max(6, Math.min(8, baseSize)) : level === 'Mid' ? Math.max(8, baseSize) : Math.max(9, baseSize);
+    cfg.mines = level === 'Easy' ? 6 : level === 'Mid' ? 12 : 18;
+  } else if (engine === 'football') {
+    cfg.keeperSkill = level === 'Easy' ? 0.25 : level === 'Mid' ? 0.52 : 0.76;
+    cfg.rounds = level === 'Easy' ? 5 : level === 'Mid' ? 6 : 7;
+  } else if (engine === 'dicecasino') {
+    cfg.startChips = level === 'Easy' ? 1200 : level === 'Mid' ? 800 : 400;
+    cfg.minBet = level === 'Easy' ? 50 : level === 'Mid' ? 100 : 150;
+  } else if (engine === '2048') {
+    cfg.target = level === 'Easy' ? 512 : level === 'Mid' ? 2048 : 4096;
+  } else if (engine === 'math' || engine === 'trivia') {
+    cfg.rounds = level === 'Easy' ? 5 : level === 'Mid' ? 8 : 12;
+  } else if (engine === 'rps') {
+    cfg.targetWins = level === 'Easy' ? 2 : level === 'Mid' ? 3 : 5;
+  } else if (engine === 'simon') {
+    cfg.tempo = level === 'Easy' ? 620 : level === 'Mid' ? 460 : 300;
+    if (level === 'Hard') cfg.pads = Math.max(6, Number(cfg.pads || 4));
+  }
+  return cfg;
 }
 
 interface VariantSeed {
@@ -303,3 +380,44 @@ export const GAME_CATEGORIES: GameCategory[] = [
   'Memory & Pattern',
   'Arcade & Reflex',
 ];
+
+const AUTO_ADJECTIVES = ['Hyper', 'Turbo', 'Neon', 'Apex', 'Grand', 'Quantum', 'Lagos', 'Solar', 'Cyber', 'Royal'];
+const AUTO_NOUNS = ['Arena', 'Blitz', 'Dash', 'Showdown', 'Challenge', 'Clash', 'Matrix', 'Strike', 'Quest', 'Royale'];
+
+export function generateAutoGame(options?: {
+  level?: GameLevel | null;
+  engine?: GameEngineType | null;
+}): GameDefinition {
+  const levels: GameLevel[] = ['Easy', 'Mid', 'Hard'];
+  const chosenLevel: GameLevel = options?.level || levels[Math.floor(Math.random() * levels.length)];
+  const pool = options?.engine
+    ? GAMES_CATALOG.filter((g) => g.engine === options.engine)
+    : GAMES_CATALOG;
+  const template = pool[Math.floor(Math.random() * pool.length)] || GAMES_CATALOG[0];
+
+  const adj = AUTO_ADJECTIVES[Math.floor(Math.random() * AUTO_ADJECTIVES.length)];
+  const noun = AUTO_NOUNS[Math.floor(Math.random() * AUTO_NOUNS.length)];
+  const code = Math.floor(100 + Math.random() * 899);
+
+  const variantConfig = applyDifficultyToConfig(template.engine, template.variantConfig, chosenLevel);
+  if (template.engine === 'snake') {
+    const sizes = chosenLevel === 'Easy' ? [12, 14] : chosenLevel === 'Mid' ? [12, 14] : [14, 16];
+    variantConfig.grid = sizes[Math.floor(Math.random() * sizes.length)];
+    variantConfig.snackMode = Math.random() > 0.45;
+  }
+
+  const levelTag = chosenLevel.toUpperCase();
+  const baseShort = template.title.split(' ').slice(0, 2).join(' ');
+
+  return {
+    id: 900 + (code % 99),
+    slug: `auto-${template.engine}-${code}`,
+    title: `${adj} ${baseShort} ${noun} [${levelTag}]`,
+    category: template.category,
+    engine: template.engine,
+    difficulty: levelToCatalogDifficulty(chosenLevel),
+    description: `Auto-generated ${levelTag} ${template.category} edition with custom rules & live multi-step controls.`,
+    variantConfig,
+    generated: true,
+  };
+}

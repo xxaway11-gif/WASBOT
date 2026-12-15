@@ -40,6 +40,27 @@ export interface CustomCommandItem {
   createdAt: string;
 }
 
+export interface ProtectionAndSyncState {
+  antivv: boolean;
+  antivvVoiceNote: boolean;
+  antivvVideo: boolean;
+  autoRestoreDeletedText: boolean;
+  autoRestoreDeletedVoiceNote: boolean;
+  autoRestoreDeletedVideo: boolean;
+  autoRestoreDeletedSticker: boolean;
+  antiUnblockSelf: boolean;
+  antiCannotBlockMe: boolean;
+  antiUserCannotBlockMe: boolean;
+  oldChatSync: boolean;
+  newChatSync: boolean;
+  syncedChatsCount: number;
+  syncedOldMessagesCount: number;
+  syncedNewMessagesCount: number;
+  deletedCapturedCount: number;
+  viewOnceUnlockedCount: number;
+  lastSyncAt: string | null;
+}
+
 export interface WhatsAppPublicState {
   connectionState: ConnectionState;
   mode: 'qr' | 'phone' | null;
@@ -59,6 +80,7 @@ export interface WhatsAppPublicState {
   logs: BotLogEntry[];
   startedAt: string;
   sessionAvailable: boolean;
+  protection?: ProtectionAndSyncState;
 }
 
 export interface KeepAlivePingRecord {
@@ -98,14 +120,17 @@ export interface MultiplayerPlayer {
   symbol: string;
 }
 
+import type { GameDefinition, GameLevel } from '../../shared/gamesCatalog';
+
 export interface MultiplayerRoomPublic {
   roomId: string;
   chatId: string;
   gameSlug: string;
   gameTitle: string;
   engine: string;
+  difficulty: GameLevel;
   hostName: string;
-  status: 'lobby' | 'playing' | 'finished';
+  status: 'setup' | 'lobby' | 'playing' | 'finished';
   mode: 'multiplayer' | 'solo';
   maxPlayers: null;
   players: MultiplayerPlayer[];
@@ -116,6 +141,7 @@ export interface MultiplayerRoomPublic {
   turnCountdownSeconds?: number;
   boardSummary: string;
   lastMessage: string;
+  customGame?: GameDefinition;
 }
 
 export type ActiveTab = 'overview' | 'connect' | 'games' | 'gemini' | 'keepalive';

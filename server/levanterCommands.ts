@@ -189,18 +189,19 @@ _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 • \`${prefix}help\` — Quick command & multiplayer guide
 • \`${prefix}afk <reason|off>\` — Away auto-responder
 
-🎮 *2. 3D & Unlimited Multiplayer Games (${GAMES_CATALOG.length})*
-• \`${prefix}start <game>\` — Play Solo vs Bot (Emoji + 3D)
-• \`${prefix}mp <game>\` — *Unlimited Multiplayer* (40s \`${prefix}enter\` countdown)
-• \`${prefix}enter\` — Join active multiplayer lobby
-• \`${prefix}games\` — Browse all ${GAMES_CATALOG.length} games
+🎮 *2. WASBOT GAMES TAB (${GAMES_CATALOG.length} Live Games)*
+• \`${prefix}games [easy|mid|hard]\` — Open Big & Bold WhatsApp Games Menu
+• \`${prefix}start <game> [easy|mid|hard] [skip]\` — Pre-game Setup (or skip straight in)
+• \`${prefix}random [easy|mid|hard]\` · \`${prefix}autogen [level]\` — Random or Auto-Generated Game
+• \`${prefix}mp <game>\` — *Multi-User Setup & Lobby* (\`${prefix}enter\` · \`${prefix}go\`)
+• _Snake Pro:_ Reply \`up×3\`, \`right×4\`, \`up×2 right×3\`, or \`up\`
 
-🛡️ *3. Privacy, Moderation & Broadcast*
-• \`${prefix}vv\` / \`${prefix}antivv\` — Unwrap or auto-save View-Once media
-• \`${prefix}antiviewdelettext\` — Capture deleted texts automatically
-• \`${prefix}viewdelettext\` / \`${prefix}restoredelettext\` — View or restore deleted texts
-• \`${prefix}block\` / \`${prefix}unblock\` · \`${prefix}getjids\`
-• \`${prefix}broadcast\` / \`${prefix}forward\` · \`${prefix}setabout\` / \`${prefix}setstatus\`
+🛡️ *3. Privacy, Anti-VV, Anti-Block & Chat Sync*
+• \`${prefix}vv\` / \`${prefix}antivv\` / \`${prefix}antivvoicenote\` / \`${prefix}antivvideo\` — Unlock View-Once photos, videos & voice notes
+• \`${prefix}antiviewdelettext\` / \`${prefix}antirestordeletedvoicenote\` / \`${prefix}antirestordeletedvideo\` / \`${prefix}antirestordeletedchatsticker\` — Auto-restore deleted texts & media
+• \`${prefix}antiunblockself\` / \`${prefix}anticannotblockme\` / \`${prefix}antusercannotblockme\` — Anti-block & self-unblock shield
+• \`${prefix}antoldchatsync\` / \`${prefix}antnewchatsync\` / \`${prefix}antsyncandrestorallchatold&new\` / \`${prefix}antrestoralldeletedchatandsync\` — Old & new chat sync
+• \`${prefix}block\` / \`${prefix}unblock\` · \`${prefix}getjids\` · \`${prefix}broadcast\` · \`${prefix}forward\`
 
 📂 *4. Browse All Categories*
 • \`${prefix}m ai\` — Gemini AI tools & 220 specialists
@@ -283,13 +284,17 @@ export async function handleExtendedLevanterCommand(
     return `📘 *WASBOT.io Quick Help*
 
 1️⃣ *Simple Typing*: Start commands with \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix for \`menu\`, \`alive\`, \`start\`, \`enter\`, \`ai\`, \`flip\`, \`dice\`.
-2️⃣ *Unlimited Multiplayer Games*:
-   • Host starts: \`${prefix}mp snake\` or \`${prefix}start ttt mp\`
-   • Any number of players join within *40s*: \`${prefix}enter\`
-   • Launch early: \`${prefix}go\` · Standings: \`${prefix}players\`
-3️⃣ *Privacy & Anti-Delete*:
-   • \`${prefix}vv\` (reply view-once) · \`${prefix}antivv on|off\`
-   • \`${prefix}antiviewdelettext on|off\` · \`${prefix}viewdelettext\` · \`${prefix}restoredelettext\`
+2️⃣ *WASBOT Games Tab (Setup, Skip, Multi-User & Snake)*:
+   • Menu & Levels: \`${prefix}games\`, \`${prefix}games easy\`, \`${prefix}games mid\`, \`${prefix}games hard\`
+   • Launch & Setup: \`${prefix}start snake\` (configure Easy/Mid/Hard, Solo/Multi-User, or reply \`skip\`)
+   • Instant Play: \`${prefix}random\` · \`${prefix}autogen\` · \`${prefix}start snake skip\`
+   • Multi-User: \`${prefix}mp snake\` · Players join with \`enter\` · Launch with \`go\`
+   • Snake Multi-Step: \`up×3\`, \`down×2\`, \`left×4\`, \`right×3\`, or \`up\`, \`down\`, \`left\`, \`right\`
+3️⃣ *Privacy, Anti-VV & Anti-Delete*:
+   • \`${prefix}vv\` · \`${prefix}antivv\` · \`${prefix}antivvoicenote\` · \`${prefix}antivvideo\`
+   • \`${prefix}antiviewdelettext\` · \`${prefix}antirestordeletedvoicenote\` · \`${prefix}antirestordeletedvideo\` · \`${prefix}antirestordeletedchatsticker\`
+   • \`${prefix}antiunblockself\` · \`${prefix}anticannotblockme\` · \`${prefix}antusercannotblockme\`
+   • \`${prefix}antoldchatsync\` · \`${prefix}antnewchatsync\` · \`${prefix}antsyncandrestorallchatold&new\` · \`${prefix}antrestoralldeletedchatandsync\`
 4️⃣ *Account & Broadcast*:
    • \`${prefix}block <num>\` · \`${prefix}unblock <num>\` · \`${prefix}getjids\`
    • \`${prefix}broadcast <msg>\` · \`${prefix}forward <num|jid>\`

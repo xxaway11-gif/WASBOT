@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { WhatsAppPublicState } from '../types/wasbot';
 import { QrCode, Smartphone, Unplug, KeyRound, Copy, Check, RefreshCw } from 'lucide-react';
 
@@ -29,6 +29,10 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  useEffect(() => {
+    setPrefixInput(whatsapp.prefix);
+  }, [whatsapp.prefix]);
 
   const handleStartQR = async () => {
     setBusy(true);
