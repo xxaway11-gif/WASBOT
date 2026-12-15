@@ -128,6 +128,8 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'dicecasino', aliases: ['casino', 'rolldice'], category: 'Games & Arcade', usage: 'dicecasino [mp]', description: 'Play 3D Dice Casino Royale (Low, Lucky 7, High, Doubles).' },
   { cmd: 'wordcross', aliases: ['crossword'], category: 'Games & Arcade', usage: 'wordcross [nigeria|world] [mp]', description: 'Play intersecting Words Cross across global & Nigerian languages.' },
   { cmd: 'spelling', aliases: ['spell', 'yoruba', 'igbo', 'hausa', 'pidgin'], category: 'Games & Arcade', usage: 'spelling [language] [mp]', description: 'Play Spelling Bee in all world languages including Yoruba, Igbo, Hausa & Pidgin.' },
+  { cmd: 'miner', aliases: ['goldminer'], category: 'Games & Arcade', usage: 'miner [easy|mid|hard] [mp]', description: 'Play Gold Rush Miner underground excavation game in chat, 2D, or 3D.' },
+  { cmd: 'aircraft', aliases: ['jet', 'plane', 'fighter'], category: 'Games & Arcade', usage: 'aircraft [easy|mid|hard] [mp]', description: 'Play Sky Striker Aircraft fighter combat game in chat, 2D, or 3D.' },
 ];
 
 // 150 Text Encoders, Ciphers & Unicode Styles

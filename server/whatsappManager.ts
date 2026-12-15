@@ -159,7 +159,8 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'random', 'randomgame', 'randgame', 'autogen', 'autogame', 'generate', 'creategame', 'skip', 'setup',
   'games', 'stop', 'ttt', 'snake', 'snack', 'snackgame', 'naijasnack', 'football', 'soccer',
   'penalty', 'dicecasino', 'casino', 'rolldice', 'wordcross', 'crossword', 'spelling', 'spell',
-  'yoruba', 'igbo', 'hausa', 'pidgin', '2048', 'mine', 'wcg', 'guess', 'ai', 'g', 'ask',
+  'yoruba', 'igbo', 'hausa', 'pidgin', '2048', 'mine', 'miner', 'goldminer',
+  'aircraft', 'jet', 'plane', 'fighter', 'wcg', 'guess', 'ai', 'g', 'ask',
   'trt', 'joke', 'fact', 'quote', 'flip', 'dice', '8ball', 'calc', 'c', 'qr', 'pass',
   'uuid', 'vars', 'b64', 'c2f', 'todo', 'note', 'budget', 'poll', 'tagall', 'hidetag', 'tag',
   'everyone', 'antilink', 'fancy', 'weather', 'wiki', 'afk', 'block', 'unblock', 'broadcast',
@@ -280,6 +281,7 @@ export class WhatsAppBotManager {
   private lastViewOnceByChat = new Map<string, WAMessage>();
   private lastViewOnceGlobal: WAMessage | null = null;
   private lastViewOnceError: string | null = null;
+  private lastViewOnceSelfStripped = false;
   private viewOnceVault: ViewOnceVaultItem[] = [];
 
   private trackSentMessage(id?: string | null): void {
@@ -910,9 +912,22 @@ export class WhatsAppBotManager {
         caption?: string;
         url?: string;
         directPath?: string;
+        thumbnailDirectPath?: string;
         mediaKey?: Uint8Array | Buffer | string;
         jpegThumbnail?: Uint8Array | Buffer;
       };
+
+      const hasDecryptKeys = Boolean(
+        mediaMeta.mediaKey && (mediaMeta.url || mediaMeta.directPath || mediaMeta.thumbnailDirectPath)
+      );
+      if (!hasDecryptKeys) {
+        const metaKeys = Object.keys(mediaMeta).join(', ') || 'none';
+        this.pushLog(
+          'system',
+          'View-Once',
+          `View-Once ${innerType} missing download keys (fromMe=${Boolean(targetMsg.key?.fromMe)}, fields=[${metaKeys}]).`
+        );
+      }
 
       let buffer: Buffer | null = null;
       const fakeMsg = { ...targetMsg, message: normalizedWrapper } as WAMessage;
@@ -947,6 +962,7 @@ export class WhatsAppBotManager {
             }
             if (chunks.length > 0) buffer = Buffer.concat(chunks);
           } catch (secondErr) {
+            this.lastViewOnceSelfStripped = false;
             this.lastViewOnceError =
               secondErr instanceof Error
                 ? secondErr.message
@@ -958,10 +974,12 @@ export class WhatsAppBotManager {
           // If WhatsApp stripped mediaKey on an old quoted placeholder, recover embedded thumbnail preview
           buffer = Buffer.from(mediaMeta.jpegThumbnail);
         } else {
-          this.lastViewOnceError =
-            firstErr instanceof Error
-              ? firstErr.message
-              : 'WhatsApp stripped encryption keys for that older View-Once message.';
+          this.lastViewOnceSelfStripped = Boolean(targetMsg.key?.fromMe) && !hasDecryptKeys;
+          this.lastViewOnceError = this.lastViewOnceSelfStripped
+            ? 'WhatsApp stripped keys from your own outgoing View-Once message'
+            : firstErr instanceof Error
+            ? firstErr.message
+            : 'WhatsApp stripped encryption keys for that older View-Once message.';
         }
       }
 
@@ -973,6 +991,7 @@ export class WhatsAppBotManager {
       }
 
       this.lastViewOnceError = null;
+      this.lastViewOnceSelfStripped = false;
       const sender = options?.senderName || targetMsg.pushName || 'Contact';
       const vaultItem: ViewOnceVaultItem = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1972,14 +1991,16 @@ Ready for a fresh start! Try \`${p}games\`, \`${p}random\`, or ask anything.`;
       filterKind?: 'image' | 'video' | 'voicenote'
     ): Promise<'sent' | 'failed_media' | 'none'> => {
       if (!this.sock || this.connectionState !== 'connected') return 'none';
+      this.lastViewOnceSelfStripped = false;
       const ctx = this.getQuotedContext(rawMsg);
       let attempted = false;
+      let cachedOrig: WAMessage | undefined;
 
       if (ctx?.stanzaId) {
-        const orig = this.rawMessageById.get(ctx.stanzaId);
-        if (orig) {
+        cachedOrig = this.rawMessageById.get(ctx.stanzaId);
+        if (cachedOrig) {
           attempted = true;
-          const ok = await this.unwrapViewOnce(orig, chatId, notePrefix, {
+          const ok = await this.unwrapViewOnce(cachedOrig, chatId, notePrefix, {
             allowDirectMediaFallback: true,
             filterKind,
           });
@@ -1989,11 +2010,14 @@ Ready for a fresh start! Try \`${p}games\`, \`${p}random\`, or ask anything.`;
 
       if (ctx?.quotedMessage) {
         attempted = true;
+        const quotedIsFromMe =
+          Boolean(cachedOrig?.key?.fromMe) ||
+          Boolean(ctx.participant && this.isSelfChat(ctx.participant));
         const quotedFake = {
           key: {
             remoteJid: chatId,
             id: ctx.stanzaId || `${Date.now()}`,
-            fromMe: false,
+            fromMe: quotedIsFromMe,
             participant: ctx.participant,
           },
           message: ctx.quotedMessage,
@@ -2005,34 +2029,44 @@ Ready for a fresh start! Try \`${p}games\`, \`${p}random\`, or ask anything.`;
         if (ok) return 'sent';
       }
 
-      const cachedVo = this.lastViewOnceByChat.get(chatId) || this.lastViewOnceGlobal;
-      if (cachedVo) {
-        attempted = true;
-        const ok = await this.unwrapViewOnce(cachedVo, chatId, notePrefix, {
-          allowDirectMediaFallback: true,
-          filterKind,
-        });
-        if (ok) return 'sent';
-      }
+      // Only fall back to unrelated cachedViewOnce / vault when the user didn't specifically quote a broken media bubble
+      if (!ctx?.quotedMessage) {
+        const cachedVo = this.lastViewOnceByChat.get(chatId) || this.lastViewOnceGlobal;
+        if (cachedVo) {
+          attempted = true;
+          const ok = await this.unwrapViewOnce(cachedVo, chatId, notePrefix, {
+            allowDirectMediaFallback: true,
+            filterKind,
+          });
+          if (ok) return 'sent';
+        }
 
-      const vaultItem = filterKind
-        ? this.viewOnceVault.find((v) => v.chatId === chatId && v.kind === filterKind) ||
-          this.viewOnceVault.find((v) => v.kind === filterKind)
-        : this.viewOnceVault.find((v) => v.chatId === chatId) || this.viewOnceVault[0];
+        const vaultItem = filterKind
+          ? this.viewOnceVault.find((v) => v.chatId === chatId && v.kind === filterKind) ||
+            this.viewOnceVault.find((v) => v.kind === filterKind)
+          : this.viewOnceVault.find((v) => v.chatId === chatId) || this.viewOnceVault[0];
 
-      if (vaultItem) {
-        const ok = await this.sendVaultItemToChat(vaultItem, chatId, notePrefix);
-        if (ok) return 'sent';
+        if (vaultItem) {
+          const ok = await this.sendVaultItemToChat(vaultItem, chatId, notePrefix);
+          if (ok) return 'sent';
+        }
       }
 
       return attempted ? 'failed_media' : 'none';
+    };
+
+    const formatViewOnceFailureMsg = (): string => {
+      if (this.lastViewOnceSelfStripped) {
+        return `🔓 *View-Once Extractor (.vv)*\n⚠️ WhatsApp stripped the decryption keys from that View-Once media because *you sent it from your own phone* (\`You: View-Once\`).\n\nWhatsApp Multi-Device blocks companion devices (bots & WhatsApp Web) from downloading View-Once photos/videos you send yourself.\n✅ *How to test & use Anti-VV:* Ask *another person* (or a second number) to send a View-Once photo, video, or voice note *to you* — WASBOT.io will automatically unlock and save it!`;
+      }
+      return `🔓 *View-Once Extractor (.vv)*\nCould not decrypt that older View-Once media (${this.lastViewOnceError || 'WhatsApp stripped encryption keys from the quoted preview before the bot saw the original message'}).\n_Ask the sender to send a fresh View-Once photo, video, or voice note — Anti-VV will unlock and save it automatically!_`;
     };
 
     if (cmd === 'vv' || cmd === 'viewonce') {
       const outcome = await tryExtractViewOnceNow('🔓 *View-Once Unlocked*');
       if (outcome === 'sent') return null;
       if (outcome === 'failed_media') {
-        return `🔓 *View-Once Extractor (.vv)*\nCould not decrypt that older View-Once media (${this.lastViewOnceError || 'WhatsApp stripped encryption keys from the quoted preview before the bot saw the original message'}).\n_Ask the sender to send a fresh View-Once photo, video, or voice note — Anti-VV will unlock and save it automatically!_`;
+        return formatViewOnceFailureMsg();
       }
       return `🔓 *View-Once Extractor (.vv)*\n${
         this.connectionState === 'connected'
@@ -2058,6 +2092,9 @@ Ready for a fresh start! Try \`${p}games\`, \`${p}random\`, or ask anything.`;
       if (!argLow) {
         const outcome = await tryExtractViewOnceNow('🔓 *Anti-VV Unlocked*');
         if (outcome === 'sent') return null;
+        if (outcome === 'failed_media' && this.lastViewOnceSelfStripped) {
+          return formatViewOnceFailureMsg();
+        }
       }
 
       return `🔓 *Anti-ViewOnce (.antivv)* is *ACTIVE & Auto-Synced!*\n• Photos, Videos & Voice Notes are captured automatically.\n• Unlocked this session: *${this.savedViewOnceCount}* · Vault: *${this.viewOnceVault.length}*\n• Reply to any View-Once media with \`${p}antivv\` or \`${p}vv\` to extract instantly (use \`${p}antivv off\` to pause).`;

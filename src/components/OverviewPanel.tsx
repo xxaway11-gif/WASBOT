@@ -29,6 +29,8 @@ interface OverviewPanelProps {
 
 const SUGGESTED_COMMANDS = [
   'games',
+  'miner',
+  'aircraft',
   'random',
   'autogen',
   'mp snake',

@@ -162,6 +162,22 @@ interface ChatSessionState {
   spellingRound?: number;
   spellingMaxRounds?: number;
   spellingScore?: number;
+  // Gold Rush Miner
+  minerSize?: number;
+  minerGrid?: Array<'rock' | 'gold' | 'diamond' | 'bomb' | 'empty'>;
+  minerDug?: boolean[];
+  minerPos?: [number, number];
+  minerScore?: number;
+  minerLives?: number;
+  minerTarget?: number;
+  // Sky Striker Aircraft
+  airLanes?: number;
+  airJetCol?: number;
+  airWavesLeft?: number;
+  airWave?: number;
+  airShields?: number;
+  airScore?: number;
+  airRows?: Array<Array<'empty' | 'drone' | 'bomber' | 'star'>>;
   lastMessage?: string;
 }
 
@@ -674,6 +690,127 @@ function renderMemoryBoard(cards: Array<{ val: string; matched: boolean }>): str
   return rows.join('\n━━━━━━━━━━━━━━━━━━━━\n');
 }
 
+function buildMinerShaftGrid(
+  size: number,
+  bombs: number
+): { grid: Array<'rock' | 'gold' | 'diamond' | 'bomb' | 'empty'>; dug: boolean[] } {
+  const total = size * size;
+  const grid: Array<'rock' | 'gold' | 'diamond' | 'bomb' | 'empty'> = Array(total).fill('rock');
+  const dug = Array(total).fill(false);
+  grid[0] = 'empty';
+  dug[0] = true;
+
+  const candidates = Array.from({ length: total - 1 }, (_, i) => i + 1);
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+
+  let ptr = 0;
+  const bombCount = Math.min(bombs, Math.floor(total * 0.28));
+  for (let i = 0; i < bombCount && ptr < candidates.length; i++, ptr++) {
+    grid[candidates[ptr]] = 'bomb';
+  }
+  const diamondCount = Math.max(2, Math.floor(size / 2));
+  for (let i = 0; i < diamondCount && ptr < candidates.length; i++, ptr++) {
+    grid[candidates[ptr]] = 'diamond';
+  }
+  const goldCount = Math.max(7, Math.floor(total * 0.35));
+  for (let i = 0; i < goldCount && ptr < candidates.length; i++, ptr++) {
+    grid[candidates[ptr]] = 'gold';
+  }
+
+  return { grid, dug };
+}
+
+function getMinerRadar(session: ChatSessionState): { gems: number; bombs: number } {
+  const size = session.minerSize || 6;
+  const [px, py] = session.minerPos || [0, 0];
+  const grid = session.minerGrid || [];
+  const dug = session.minerDug || [];
+  let gems = 0;
+  let bombs = 0;
+  const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+  for (const [dx, dy] of dirs) {
+    const nx = px + dx;
+    const ny = py + dy;
+    if (nx < 0 || nx >= size || ny < 0 || ny >= size) continue;
+    const idx = ny * size + nx;
+    if (dug[idx]) continue;
+    if (grid[idx] === 'gold' || grid[idx] === 'diamond') gems += 1;
+    else if (grid[idx] === 'bomb') bombs += 1;
+  }
+  return { gems, bombs };
+}
+
+function renderMinerBoard(session: ChatSessionState, revealAll = false): string {
+  const size = session.minerSize || 6;
+  const [px, py] = session.minerPos || [0, 0];
+  const grid = session.minerGrid || [];
+  const dug = session.minerDug || [];
+  const rows: string[] = [];
+  for (let r = 0; r < size; r++) {
+    let rowStr = '';
+    for (let c = 0; c < size; c++) {
+      const idx = r * size + c;
+      if (px === c && py === r) {
+        rowStr += '👷';
+      } else if (dug[idx]) {
+        rowStr += '⬛';
+      } else if (revealAll) {
+        const cell = grid[idx];
+        rowStr += cell === 'diamond' ? '💎' : cell === 'gold' ? '🪙' : cell === 'bomb' ? '💣' : '🪨';
+      } else {
+        rowStr += '🪨';
+      }
+    }
+    rows.push(rowStr);
+  }
+  return rows.join('\n');
+}
+
+function makeAircraftSkyRow(lanes: number, difficulty: GameLevel): Array<'empty' | 'drone' | 'bomber' | 'star'> {
+  const row: Array<'empty' | 'drone' | 'bomber' | 'star'> = Array(lanes).fill('empty');
+  const enemyTarget = difficulty === 'Hard' ? 3 : difficulty === 'Mid' ? 2 : 1;
+  const count = enemyTarget + (Math.random() < 0.45 ? 1 : 0);
+  const cols = Array.from({ length: lanes }, (_, i) => i).sort(() => Math.random() - 0.5);
+  for (let i = 0; i < Math.min(count, lanes - 1); i++) {
+    const bomberChance = difficulty === 'Hard' ? 0.38 : difficulty === 'Mid' ? 0.25 : 0.12;
+    row[cols[i]] = Math.random() < bomberChance ? 'bomber' : 'drone';
+  }
+  if (Math.random() < 0.26) {
+    const starCol = cols[Math.min(count, lanes - 1)];
+    if (starCol !== undefined) row[starCol] = 'star';
+  }
+  return row;
+}
+
+function renderAircraftBoard(session: ChatSessionState, laserCol?: number): string {
+  const lanes = session.airLanes || 7;
+  const rows = session.airRows || [];
+  const jetCol = session.airJetCol ?? Math.floor(lanes / 2);
+  const header = Array.from({ length: lanes }, (_, i) => emojiNum(i + 1)).join('');
+  const lines: string[] = [header];
+  for (let r = 0; r < rows.length; r++) {
+    let rowStr = '';
+    for (let c = 0; c < lanes; c++) {
+      const cell = rows[r][c];
+      if (cell === 'drone') rowStr += '👾';
+      else if (cell === 'bomber') rowStr += '🛸';
+      else if (cell === 'star') rowStr += '⭐';
+      else if (laserCol === c) rowStr += '⚡';
+      else rowStr += '🌌';
+    }
+    lines.push(rowStr);
+  }
+  let jetRow = '';
+  for (let c = 0; c < lanes; c++) {
+    jetRow += c === jetCol ? '✈️' : '🌌';
+  }
+  lines.push(jetRow);
+  return lines.join('\n');
+}
+
 function makeReactionChallenge(mode: string, round: number): { prompt: string; expected: string } {
   if (mode === 'stroop') {
     const pairs = [
@@ -735,6 +872,16 @@ function findGame(query: string): GameDefinition | null {
     speling: 'spelling-world',
     mine: 'mine-classic',
     minesweeper: 'mine-classic',
+    miner: 'miner-gold',
+    goldminer: 'miner-gold',
+    goldrush: 'miner-gold',
+    aircraft: 'aircraft-ace',
+    jet: 'aircraft-ace',
+    plane: 'aircraft-ace',
+    airplane: 'aircraft-ace',
+    aeroplane: 'aircraft-ace',
+    fighter: 'aircraft-ace',
+    skystriker: 'aircraft-ace',
     word: 'wordle-classic',
     hang: 'hang-classic',
     quiz: 'trivia-general',
@@ -1013,6 +1160,29 @@ function buildPlayingBoardMessage(session: ChatSessionState, prefix: string): st
     );
   }
 
+  if (session.engine === 'miner') {
+    const radar = getMinerRadar(session);
+    const hearts = '❤️'.repeat(Math.max(1, session.minerLives || 3));
+    const body = `${roster ? `${roster}\n` : ''}🪙 *GOLD:* *${session.minerScore}/${session.minerTarget}* · ${hearts}\n📡 *Nearby Radar:* 💎/🪙 *×${radar.gems}* · 💣 *×${radar.bombs}*\n\n${renderMinerBoard(session)}`;
+    return formatWhatsAppTabCard(
+      session.title,
+      sub,
+      body,
+      `Dig with \`up\`, \`down\`, \`left\`, \`right\` (or \`right×2\`, \`down×3\`, \`w/a/s/d\`)`
+    );
+  }
+
+  if (session.engine === 'aircraft') {
+    const shields = '🛡️'.repeat(Math.max(1, session.airShields || 3));
+    const body = `${roster ? `${roster}\n` : ''}✈️ *WAVE ${session.airWave}* (${session.airWavesLeft} left) · 🏆 *SCORE: ${session.airScore}* · ${shields}\n👾 Drone (+40) · 🛸 Bomber (+70) · ⭐ Shield (+50)\n\n${renderAircraftBoard(session)}`;
+    return formatWhatsAppTabCard(
+      session.title,
+      sub,
+      body,
+      `Reply \`fire\`, \`left\`, \`right\`, or lane \`1–${session.airLanes}\` (e.g. \`3 fire\`)!`
+    );
+  }
+
   return formatWhatsAppTabCard(session.title, sub, `${roster ? `${roster}\n` : ''}${session.reactPrompt}`, `Send \`${prefix}stop\` anytime to end`);
 }
 
@@ -1155,6 +1325,33 @@ function applyEngineConfigToSession(session: ChatSessionState): void {
   } else if (engine === 'guess') {
     session.guessTarget = Math.floor(Math.random() * 100) + 1;
     session.guessTries = 0;
+  } else if (engine === 'miner') {
+    const size = Math.min(7, Math.max(5, Number(cfg.size || 6)));
+    const bombs = Number(cfg.bombs || 5);
+    const target = Number(cfg.target || 200);
+    const shaft = buildMinerShaftGrid(size, bombs);
+    session.minerSize = size;
+    session.minerGrid = shaft.grid;
+    session.minerDug = shaft.dug;
+    session.minerPos = [0, 0];
+    session.minerScore = 0;
+    session.minerLives = session.difficulty === 'Easy' ? 4 : session.difficulty === 'Hard' ? 2 : 3;
+    session.minerTarget = target;
+  } else if (engine === 'aircraft') {
+    const lanes = Math.min(7, Math.max(5, Number(cfg.lanes || 7)));
+    const waves = Number(cfg.waves || 10);
+    const shields = Number(cfg.shields || 3);
+    const sky: Array<Array<'empty' | 'drone' | 'bomber' | 'star'>> = [];
+    for (let r = 0; r < 6; r++) {
+      sky.push(r < 2 ? makeAircraftSkyRow(lanes, session.difficulty) : Array(lanes).fill('empty'));
+    }
+    session.airLanes = lanes;
+    session.airJetCol = Math.floor(lanes / 2);
+    session.airWavesLeft = waves;
+    session.airWave = 1;
+    session.airShields = shields;
+    session.airScore = 0;
+    session.airRows = sky;
   }
 }
 
@@ -2141,6 +2338,211 @@ function processEngineMove(
       : `⬇️ Lower than *${n}*! (Attempt ${session.guessTries})`;
   }
 
+  if (session.engine === 'miner') {
+    const steps = parseMultiStepDirections(lower);
+    if (!steps) return null;
+    const size = session.minerSize || 6;
+    const grid = session.minerGrid!;
+    const dug = session.minerDug!;
+    let [px, py] = session.minerPos || [0, 0];
+    const events: string[] = [];
+
+    for (const st of steps) {
+      const count = Math.min(st.count, size);
+      for (let k = 0; k < count; k++) {
+        const nx = Math.max(0, Math.min(size - 1, px + st.dx));
+        const ny = Math.max(0, Math.min(size - 1, py + st.dy));
+        if (nx === px && ny === py) break;
+        px = nx;
+        py = ny;
+        const idx = py * size + px;
+        if (!dug[idx]) {
+          dug[idx] = true;
+          const item = grid[idx];
+          grid[idx] = 'empty';
+          if (item === 'gold') {
+            session.minerScore = (session.minerScore ?? 0) + 25;
+            actor.score += 25;
+            events.push('🪙 Gold (+25)');
+          } else if (item === 'diamond') {
+            session.minerScore = (session.minerScore ?? 0) + 60;
+            actor.score += 60;
+            events.push('💎 Diamond (+60)');
+          } else if (item === 'bomb') {
+            session.minerLives = Math.max(0, (session.minerLives ?? 3) - 1);
+            events.push('💣 Boom (-1 ❤️)');
+          } else if (item === 'rock') {
+            session.minerScore = (session.minerScore ?? 0) + 5;
+            actor.score += 5;
+          }
+        }
+        session.minerPos = [px, py];
+        if ((session.minerLives ?? 0) <= 0 || (session.minerScore ?? 0) >= (session.minerTarget ?? 200)) {
+          break;
+        }
+      }
+      if ((session.minerLives ?? 0) <= 0 || (session.minerScore ?? 0) >= (session.minerTarget ?? 200)) {
+        break;
+      }
+    }
+
+    const totalGold = session.minerScore ?? 0;
+    const targetGold = session.minerTarget ?? 200;
+    const livesLeft = session.minerLives ?? 0;
+
+    if (livesLeft <= 0) {
+      const revealed = renderMinerBoard(session, true);
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      endChatSession(chatId);
+      return formatWhatsAppTabCard(
+        session.title,
+        `${levelBadge(session.difficulty)} · 💥 *SHAFT COLLAPSED!*`,
+        `💥 *${actor.name}* ran out of miner lives!\n🪙 *Final Gold:* *${totalGold}/${targetGold}*${lb}\n\n${revealed}`,
+        `Play again: \`${prefix}miner\` or \`${prefix}random\``
+      );
+    }
+
+    if (totalGold >= targetGold) {
+      const revealed = renderMinerBoard(session, true);
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      endChatSession(chatId);
+      return formatWhatsAppTabCard(
+        session.title,
+        `${levelBadge(session.difficulty)} · 🏆 *MOTHERLODE CLEARED!*`,
+        `🎉 *${actor.name}* hit the Gold Rush quota! (*${totalGold}/${targetGold}*)${lb}\n\n${revealed}`,
+        `Play again: \`${prefix}miner\` or \`${prefix}random\``
+      );
+    }
+
+    const radar = getMinerRadar(session);
+    const hearts = '❤️'.repeat(Math.max(1, livesLeft));
+    const evtText = events.length > 0 ? events.join(' · ') : '⛏️ Tunneled forward';
+    const body = `👷 *${actor.name}:* ${evtText}\n🪙 *GOLD:* *${totalGold}/${targetGold}* · ${hearts}\n📡 *Nearby Radar:* 💎/🪙 *×${radar.gems}* · 💣 *×${radar.bombs}*\n\n${renderMinerBoard(session)}`;
+    return formatWhatsAppTabCard(
+      session.title,
+      `${levelBadge(session.difficulty)} · *ACTIVE SHAFT*`,
+      body,
+      `Reply \`up\`, \`down\`, \`left\`, \`right\` (or \`right×2\`, \`down×2\`)`
+    );
+  }
+
+  if (session.engine === 'aircraft') {
+    const lanes = session.airLanes || 7;
+    const rows = session.airRows!;
+    let jetCol = session.airJetCol ?? Math.floor(lanes / 2);
+    let didFire = false;
+    let recognized = false;
+
+    const tokens = lower.replace(/×/g, 'x').split(/[\s,]+/).filter(Boolean);
+    for (const tok of tokens) {
+      if (/^[1-9]$/.test(tok)) {
+        const targetLane = Number(tok) - 1;
+        if (targetLane >= 0 && targetLane < lanes) {
+          jetCol = targetLane;
+          didFire = true;
+          recognized = true;
+        }
+      } else if (tok === 'fire' || tok === 'shoot' || tok === 'laser' || tok === 'f' || tok === 'pew' || tok === 'attack' || tok === 'space') {
+        didFire = true;
+        recognized = true;
+      } else if (tok === 'stay' || tok === 'hold' || tok === 'wait') {
+        recognized = true;
+      } else {
+        const m = tok.match(/^(left|l|a|west|right|r|d|east)(?:x(\d+))?$/);
+        if (m) {
+          const step = m[2] ? Math.max(1, Math.min(lanes, Number(m[2]))) : 1;
+          const isLeft = m[1] === 'left' || m[1] === 'l' || m[1] === 'a' || m[1] === 'west';
+          jetCol = isLeft ? Math.max(0, jetCol - step) : Math.min(lanes - 1, jetCol + step);
+          recognized = true;
+        }
+      }
+    }
+
+    if (!recognized) return null;
+    session.airJetCol = jetCol;
+
+    const events: string[] = [];
+    if (didFire) {
+      let hit = false;
+      for (let r = rows.length - 1; r >= 0; r--) {
+        const target = rows[r][jetCol];
+        if (target === 'drone' || target === 'bomber') {
+          const pts = target === 'bomber' ? 70 : 40;
+          rows[r][jetCol] = 'empty';
+          session.airScore = (session.airScore ?? 0) + pts;
+          actor.score += pts;
+          events.push(`${target === 'bomber' ? '🛸 Bomber' : '👾 Drone'} blasted (+${pts})`);
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) events.push('⚡ Laser fired');
+    } else {
+      events.push(`✈️ Banking to Lane ${jetCol + 1}`);
+    }
+
+    // Check bottom row collision before shifting sky downward
+    const bottomRow = rows[rows.length - 1];
+    const incomingAtJet = bottomRow[jetCol];
+    if (incomingAtJet === 'drone' || incomingAtJet === 'bomber') {
+      session.airShields = Math.max(0, (session.airShields ?? 3) - 1);
+      events.push('💥 Collision (-1 🛡️)');
+    } else if (incomingAtJet === 'star') {
+      session.airScore = (session.airScore ?? 0) + 50;
+      actor.score += 50;
+      session.airShields = Math.min(4, (session.airShields ?? 3) + 1);
+      events.push('⭐ Star (+50 & +1 🛡️)');
+    }
+
+    // Shift sky rows downward and spawn next wave at top
+    rows.pop();
+    if ((session.airWavesLeft ?? 0) > 0) {
+      rows.unshift(makeAircraftSkyRow(lanes, session.difficulty));
+      session.airWavesLeft = (session.airWavesLeft ?? 1) - 1;
+      session.airWave = (session.airWave ?? 1) + 1;
+    } else {
+      rows.unshift(Array(lanes).fill('empty'));
+    }
+
+    const shieldsLeft = session.airShields ?? 0;
+    const enemiesRemaining = rows.some((rw) => rw.some((c) => c === 'drone' || c === 'bomber'));
+
+    if (shieldsLeft <= 0) {
+      const finalScore = session.airScore ?? 0;
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      endChatSession(chatId);
+      return formatWhatsAppTabCard(
+        session.title,
+        `${levelBadge(session.difficulty)} · 💥 *JET SHOT DOWN!*`,
+        `💥 *${actor.name}*'s shields failed on Wave ${session.airWave}!\n🏆 *Final Score:* *${finalScore}*${lb}\n\n${renderAircraftBoard(session)}`,
+        `Fly again: \`${prefix}aircraft\` or \`${prefix}random\``
+      );
+    }
+
+    if ((session.airWavesLeft ?? 0) <= 0 && !enemiesRemaining) {
+      const bonus = shieldsLeft * 100;
+      session.airScore = (session.airScore ?? 0) + bonus;
+      actor.score += bonus;
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      endChatSession(chatId);
+      return formatWhatsAppTabCard(
+        session.title,
+        `${levelBadge(session.difficulty)} · 🏆 *SKIES SECURED!*`,
+        `🎉 *${actor.name}* cleared every enemy squadron! (+${bonus} shield bonus)\n🏆 *Final Score:* *${session.airScore}*${lb}\n\n${renderAircraftBoard(session, didFire ? jetCol : undefined)}`,
+        `Fly again: \`${prefix}aircraft\` or \`${prefix}random\``
+      );
+    }
+
+    const shieldsUi = '🛡️'.repeat(Math.max(1, shieldsLeft));
+    const body = `✈️ *${actor.name}:* ${events.join(' · ')}\n🌊 *WAVE ${session.airWave}* (${session.airWavesLeft} left) · 🏆 *SCORE: ${session.airScore}* · ${shieldsUi}\n\n${renderAircraftBoard(session, didFire ? jetCol : undefined)}`;
+    return formatWhatsAppTabCard(
+      session.title,
+      `${levelBadge(session.difficulty)} · *DOGFIGHT LIVE*`,
+      body,
+      `Reply \`fire\`, \`left\`, \`right\`, or lane \`1–${lanes}\` (e.g. \`3 fire\`)`
+    );
+  }
+
   return null;
 }
 
@@ -2330,7 +2732,7 @@ export function handleChatGameCommand(
       return formatWhatsAppTabCard(
         'MULTI-USER GAME LOBBY',
         `🟢 *EASY* · 🟡 *MID* · 🔴 *HARD* · ♾️ *UNLIMITED PLAYERS*`,
-        `Host a setup & 40s \`${prefix}enter\` lobby for any game:\n• \`${prefix}mp snake\` _(supports \`up×3\`, \`right×4\`!)_\n• \`${prefix}mp football\` _(3D Penalty Shootout)_\n• \`${prefix}mp dicecasino\` _(3D Dice Casino)_\n• \`${prefix}mp spelling yoruba\` _(All Languages)_\n• \`${prefix}mp wordcross nigeria\` _(Words Cross)_\n• \`${prefix}mp ttt-classic hard\``,
+        `Host a setup & 40s \`${prefix}enter\` lobby for any game:\n• \`${prefix}mp snake\` _(supports \`up×3\`, \`right×4\`!)_\n• \`${prefix}mp miner\` _(Gold Rush Miner)_\n• \`${prefix}mp aircraft\` _(Sky Striker Jet)_\n• \`${prefix}mp football\` _(3D Penalty Shootout)_\n• \`${prefix}mp dicecasino\` _(3D Dice Casino)_\n• \`${prefix}mp spelling yoruba\` _(All Languages)_\n• \`${prefix}mp wordcross nigeria\` _(Words Cross)_\n• \`${prefix}mp ttt-classic hard\``,
         `Or try \`${prefix}random mp\` / \`${prefix}autogen mp\`!`
       );
     }
@@ -2456,6 +2858,13 @@ export function handleChatGameCommand(
     '2048': '2048-classic',
     mine: 'mine-classic',
     minesweeper: 'mine-classic',
+    miner: 'miner-gold',
+    goldminer: 'miner-gold',
+    aircraft: 'aircraft-ace',
+    jet: 'aircraft-ace',
+    plane: 'aircraft-ace',
+    airplane: 'aircraft-ace',
+    fighter: 'aircraft-ace',
     memory: 'mem-symbols',
     simon: 'simon-classic',
     trivia: 'trivia-general',

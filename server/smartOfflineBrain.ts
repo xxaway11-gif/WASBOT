@@ -48,6 +48,7 @@ const KNOWN_COMMANDS_FOR_FUZZY: string[] = (() => {
     'go', 'begin', 'players', 'stop', 'move', 'random', 'randomgame', 'randgame', 'autogen', 'autogame',
     'generate', 'creategame', 'setup', 'skip', 'snake', 'snack', 'ttt', 'football', 'dicecasino',
     'wordcross', 'spelling', '2048', 'mine', 'wcg', 'guess', 'trivia', 'math', 'hangman', 'wordle', 'rps',
+    'miner', 'goldminer', 'aircraft', 'jet', 'plane', 'fighter',
     'vv', 'antivv', 'antivvoicenote', 'antivvideo', 'antiviewdelettext', 'viewdelettext',
     'showdeletedchats', 'shoulddeletedtext', 'restoredelettext', 'antirestordeletedchat',
     'antirestordeletedvoicenote', 'antirestordeletedvideo', 'antirestordeletedchatsticker',
@@ -118,6 +119,12 @@ export function findClosestCommand(rawCmd: string): string | null {
     brain: 'ai',
     smart: 'ai',
     chat: 'ai',
+    minr: 'miner',
+    goldmine: 'miner',
+    aircrft: 'aircraft',
+    airoplane: 'aircraft',
+    airplane: 'aircraft',
+    jetfighter: 'aircraft',
   };
   if (directAliases[c]) return directAliases[c];
 
@@ -153,6 +160,8 @@ function findGameKeywordInPhrase(text: string): GameDefinition | null {
     [/\b(word\s*cross|crossword)\b/, 'wordcross-world'],
     [/\b(spell|spelling|yoruba|igbo|hausa|pidgin)\b/, 'spelling-world'],
     [/\b(2048|merge)\b/, '2048-classic'],
+    [/\b(miner|gold\s*miner|goldmine|treasure\s*dig)\b/, 'miner-gold'],
+    [/\b(aircraft|airplane|aeroplane|jet|fighter|plane|sky\s*striker|dogfight)\b/, 'aircraft-ace'],
     [/\b(mine|minesweeper|bomb)\b/, 'mine-classic'],
     [/\b(memory|cards|pairs)\b/, 'mem-symbols'],
     [/\b(wordle|word\s*guess)\b/, 'wordle-classic'],

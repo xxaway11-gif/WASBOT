@@ -45,7 +45,13 @@ interface CellDescriptor {
     | 'footballBall'
     | 'goalFrame'
     | 'keeper'
-    | 'spellingCube';
+    | 'spellingCube'
+    | 'minerBot'
+    | 'goldNugget'
+    | 'diamondGem'
+    | 'aircraftJet'
+    | 'enemyDrone'
+    | 'shieldStar';
   onActivate?: () => void;
 }
 
@@ -323,6 +329,67 @@ function buildCompositePiece(desc: CellDescriptor, maxAniso: number): THREE.Grou
     ring.rotation.x = Math.PI / 2.6;
     ring.position.y = 0.54;
     group.add(pedestal, orb, ring);
+  } else if (desc.shape === 'minerBot') {
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(desc.w * 0.72, 0.46, desc.d * 0.72),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45, metalness: 0.45 })
+    );
+    body.position.y = 0.25;
+    const helmet = new THREE.Mesh(
+      new THREE.SphereGeometry(desc.w * 0.36, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.25, metalness: 0.55, emissive: 0xb45309, emissiveIntensity: 0.35 })
+    );
+    helmet.position.y = 0.48;
+    const lamp = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.08, 0.14, 12),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfacc15, emissiveIntensity: 0.9 })
+    );
+    lamp.rotation.x = Math.PI / 2;
+    lamp.position.set(0, 0.58, desc.d * 0.3);
+    group.add(body, helmet, lamp);
+  } else if (desc.shape === 'goldNugget') {
+    const ore = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(desc.w * 0.32, 0),
+      new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.2, metalness: 0.85, emissive: 0xca8a04, emissiveIntensity: 0.35 })
+    );
+    ore.position.y = 0.34;
+    group.add(ore);
+  } else if (desc.shape === 'diamondGem') {
+    const gem = new THREE.Mesh(
+      new THREE.OctahedronGeometry(desc.w * 0.36, 0),
+      new THREE.MeshStandardMaterial({ color: 0x22d3ee, roughness: 0.1, metalness: 0.9, emissive: 0x0891b2, emissiveIntensity: 0.55 })
+    );
+    gem.position.y = 0.44;
+    group.add(gem);
+  } else if (desc.shape === 'aircraftJet') {
+    const hullMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.2, metalness: 0.75, emissive: 0x0284c7, emissiveIntensity: 0.35 });
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.9, 6), hullMat);
+    nose.rotation.x = -Math.PI / 2;
+    nose.position.set(0, 0.42, -0.08);
+    const wings = new THREE.Mesh(new THREE.BoxGeometry(desc.w * 1.15, 0.07, 0.44), hullMat);
+    wings.position.set(0, 0.38, 0.06);
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.28, 0.28), new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.3 }));
+    tail.position.set(0, 0.54, 0.26);
+    const thruster = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf97316, emissiveIntensity: 0.95 }));
+    thruster.position.set(0, 0.4, 0.4);
+    group.add(nose, wings, tail, thruster);
+  } else if (desc.shape === 'enemyDrone') {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(desc.w * 0.32, 0.09, 10, 20),
+      new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.3, metalness: 0.65, emissive: 0xbe123c, emissiveIntensity: 0.45 })
+    );
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.38;
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), matMain);
+    core.position.y = 0.42;
+    group.add(ring, core);
+  } else if (desc.shape === 'shieldStar') {
+    const star = new THREE.Mesh(
+      new THREE.OctahedronGeometry(desc.w * 0.28, 0),
+      new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.15, metalness: 0.8, emissive: 0xeab308, emissiveIntensity: 0.7 })
+    );
+    star.position.y = 0.42;
+    group.add(star);
   } else {
     const h = desc.height ?? 0.32;
     const baseRim = new THREE.Mesh(
@@ -554,6 +621,54 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
     };
   });
 
+  // --- Gold Rush Miner 3D State ---
+  const minerSize = Math.min(7, Math.max(5, Number(cfg.size || 6)));
+  const minerTarget = Number(cfg.target || 200);
+  const makeMiner3D = useCallback(() => {
+    const sz = minerSize;
+    const total = sz * sz;
+    const grid: Array<'rock' | 'gold' | 'diamond' | 'bomb' | 'empty'> = Array(total).fill('rock');
+    const dug = Array(total).fill(false);
+    grid[0] = 'empty';
+    dug[0] = true;
+    const idxs = Array.from({ length: total - 1 }, (_, i) => i + 1).sort(() => Math.random() - 0.5);
+    let ptr = 0;
+    const bombs = Number(cfg.bombs || 5);
+    for (let i = 0; i < Math.min(bombs, Math.floor(total * 0.28)) && ptr < idxs.length; i++, ptr++) grid[idxs[ptr]] = 'bomb';
+    for (let i = 0; i < 3 && ptr < idxs.length; i++, ptr++) grid[idxs[ptr]] = 'diamond';
+    for (let i = 0; i < Math.max(7, Math.floor(total * 0.35)) && ptr < idxs.length; i++, ptr++) grid[idxs[ptr]] = 'gold';
+    return { grid, dug, pos: [0, 0] as [number, number], gold: 0, lives: 3, over: false, won: false };
+  }, [cfg.bombs, minerSize]);
+  const [miner3D, setMiner3D] = useState(makeMiner3D);
+
+  // --- Sky Striker Aircraft 3D State ---
+  const airLanes = 7;
+  const airRowsCount = 6;
+  const makeAirRow3D = useCallback((): Array<'empty' | 'drone' | 'bomber' | 'star'> => {
+    const r: Array<'empty' | 'drone' | 'bomber' | 'star'> = Array(airLanes).fill('empty');
+    const cols = Array.from({ length: airLanes }, (_, i) => i).sort(() => Math.random() - 0.5);
+    const count = 2 + (Math.random() < 0.45 ? 1 : 0);
+    for (let i = 0; i < count; i++) r[cols[i]] = Math.random() < 0.25 ? 'bomber' : 'drone';
+    if (Math.random() < 0.28) r[cols[count]] = 'star';
+    return r;
+  }, []);
+  const makeAir3D = useCallback(() => {
+    const rows: Array<Array<'empty' | 'drone' | 'bomber' | 'star'>> = Array.from({ length: airRowsCount }, (_, r) =>
+      r < 2 ? makeAirRow3D() : Array(airLanes).fill('empty')
+    );
+    return {
+      rows,
+      jetCol: Math.floor(airLanes / 2),
+      shields: Number(cfg.shields || 3),
+      wavesLeft: Number(cfg.waves || 10),
+      wave: 1,
+      laserCol: null as number | null,
+      over: false,
+      won: false,
+    };
+  }, [cfg.shields, cfg.waves, makeAirRow3D]);
+  const [air3D, setAir3D] = useState(makeAir3D);
+
   const reportScore = useCallback(
     (next: number) => {
       setScore(next);
@@ -648,6 +763,124 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
       resetTurnTimer();
     },
     [diceState.chips, diceState.wager, reportScore, resetTurnTimer]
+  );
+
+  const stepMiner3D = useCallback(
+    (dx: number, dy: number) => {
+      resetTurnTimer();
+      setMiner3D((prev) => {
+        if (prev.over || prev.won) return prev;
+        const nx = Math.max(0, Math.min(minerSize - 1, prev.pos[0] + dx));
+        const ny = Math.max(0, Math.min(minerSize - 1, prev.pos[1] + dy));
+        if (nx === prev.pos[0] && ny === prev.pos[1]) return prev;
+        const nextGrid = [...prev.grid];
+        const nextDug = [...prev.dug];
+        const idx = ny * minerSize + nx;
+        let nextGold = prev.gold;
+        let nextLives = prev.lives;
+        if (!nextDug[idx]) {
+          nextDug[idx] = true;
+          const item = nextGrid[idx];
+          nextGrid[idx] = 'empty';
+          if (item === 'gold') {
+            nextGold += 25;
+            playTone(720, 0.1);
+            reportScore(nextGold);
+            setHudText(`3D Gold Vein! +25 (${nextGold}/${minerTarget})`);
+          } else if (item === 'diamond') {
+            nextGold += 60;
+            playTone(900, 0.14);
+            reportScore(nextGold);
+            setHudText(`3D Diamond Core! +60 (${nextGold}/${minerTarget})`);
+          } else if (item === 'bomb') {
+            nextLives -= 1;
+            playTone(170, 0.25);
+            setHudText(`3D Boom Trap! ${nextLives} lives left.`);
+          } else {
+            nextGold += 5;
+            playTone(430, 0.05);
+            reportScore(nextGold);
+          }
+        }
+        const won = nextGold >= minerTarget;
+        const over = nextLives <= 0;
+        if (won) setHudText(`3D Motherlode Cleared! ${nextGold} Gold!`);
+        if (over) setHudText('3D Shaft Collapsed! Click Restart.');
+        return { grid: nextGrid, dug: nextDug, pos: [nx, ny], gold: nextGold, lives: nextLives, over, won };
+      });
+    },
+    [minerSize, minerTarget, reportScore, resetTurnTimer]
+  );
+
+  const actAir3D = useCallback(
+    (action: { type: 'move'; delta: number } | { type: 'lane'; lane: number } | { type: 'fire' }) => {
+      resetTurnTimer();
+      setAir3D((prev) => {
+        if (prev.over || prev.won) return prev;
+        const rows = prev.rows.map((r) => [...r]);
+        let jetCol = prev.jetCol;
+        let shields = prev.shields;
+        let wavesLeft = prev.wavesLeft;
+        let wave = prev.wave;
+        let laserCol: number | null = null;
+        let gained = 0;
+
+        if (action.type === 'move') {
+          jetCol = Math.max(0, Math.min(airLanes - 1, jetCol + action.delta));
+        } else if (action.type === 'lane') {
+          jetCol = Math.max(0, Math.min(airLanes - 1, action.lane));
+          laserCol = jetCol;
+        } else {
+          laserCol = jetCol;
+        }
+
+        if (laserCol !== null) {
+          playTone(840, 0.09);
+          for (let r = rows.length - 1; r >= 0; r--) {
+            if (rows[r][jetCol] === 'drone' || rows[r][jetCol] === 'bomber') {
+              gained = rows[r][jetCol] === 'bomber' ? 70 : 40;
+              rows[r][jetCol] = 'empty';
+              setHudText(`3D ${gained === 70 ? 'Bomber' : 'Drone'} Blasted! +${gained}`);
+              break;
+            }
+          }
+        }
+
+        const bottom = rows[rows.length - 1][jetCol];
+        if (bottom === 'drone' || bottom === 'bomber') {
+          shields = Math.max(0, shields - 1);
+          playTone(170, 0.24);
+          setHudText(`Hull Collision! Shields: ${shields}`);
+        } else if (bottom === 'star') {
+          shields = Math.min(4, shields + 1);
+          gained += 50;
+          playTone(940, 0.14);
+          setHudText('3D Shield Star Collected! +50 & +1 Shield');
+        }
+
+        rows.pop();
+        if (wavesLeft > 0) {
+          rows.unshift(makeAirRow3D());
+          wavesLeft -= 1;
+          wave += 1;
+        } else {
+          rows.unshift(Array(airLanes).fill('empty'));
+        }
+
+        if (gained > 0) reportScore(score + gained);
+        const over = shields <= 0;
+        const won = !over && wavesLeft <= 0 && !rows.some((rw) => rw.some((c) => c === 'drone' || c === 'bomber'));
+        if (won) {
+          reportScore(score + gained + shields * 100);
+          setHudText('3D Skies Secured! Mission Victory!');
+        } else if (over) {
+          setHudText('3D Jet Shot Down! Click Restart.');
+        }
+
+        return { rows, jetCol, shields, wavesLeft, wave, laserCol, over, won };
+      });
+    },
+    [makeAirRow3D, reportScore, resetTurnTimer, score]
   );
 
   // 30-second quick-play timeout ticker
@@ -1237,6 +1470,87 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
           },
         });
       });
+    } else if (game.engine === 'miner') {
+      const gap = minerSize > 6 ? 0.92 : 1.05;
+      const off = ((minerSize - 1) * gap) / 2;
+      for (let r = 0; r < minerSize; r++) {
+        for (let c = 0; c < minerSize; c++) {
+          const idx = r * minerSize + c;
+          const isPlayer = miner3D.pos[0] === c && miner3D.pos[1] === r;
+          const isDug = miner3D.dug[idx];
+          const cell = miner3D.grid[idx];
+          const revealAll = miner3D.over || miner3D.won;
+          const shape = isPlayer
+            ? 'minerBot'
+            : !isDug && revealAll && cell === 'diamond'
+            ? 'diamondGem'
+            : !isDug && revealAll && cell === 'gold'
+            ? 'goldNugget'
+            : !isDug && revealAll && cell === 'bomb'
+            ? 'mine'
+            : 'box';
+          out.push({
+            id: `mnr-${r}-${c}`,
+            label: isPlayer ? '' : isDug ? '' : '⛏',
+            color: isPlayer ? 0xf59e0b : isDug ? 0x0f172a : 0x78350f,
+            emissive: isPlayer ? 0xd97706 : 0,
+            x: c * gap - off,
+            z: r * gap - off,
+            w: gap * 0.88,
+            d: gap * 0.88,
+            height: isDug ? 0.14 : 0.44,
+            shape,
+            onActivate: () => {
+              const dx = Math.sign(c - miner3D.pos[0]);
+              const dy = Math.sign(r - miner3D.pos[1]);
+              if (Math.abs(c - miner3D.pos[0]) >= Math.abs(r - miner3D.pos[1]) && dx !== 0) {
+                stepMiner3D(dx, 0);
+              } else if (dy !== 0) {
+                stepMiner3D(0, dy);
+              }
+            },
+          });
+        }
+      }
+    } else if (game.engine === 'aircraft') {
+      const gapX = 0.95;
+      const gapZ = 0.86;
+      const offX = ((airLanes - 1) * gapX) / 2;
+      for (let r = 0; r < airRowsCount; r++) {
+        for (let c = 0; c < airLanes; c++) {
+          const cell = air3D.rows[r][c];
+          const isLaser = air3D.laserCol === c && cell === 'empty';
+          out.push({
+            id: `air-${r}-${c}`,
+            label: '',
+            color: cell === 'bomber' ? 0x9333ea : cell === 'drone' ? 0xe11d48 : cell === 'star' ? 0xfacc15 : isLaser ? 0x06b6d4 : 0x0f172a,
+            emissive: isLaser ? 0x0891b2 : 0,
+            x: c * gapX - offX,
+            z: (r - 2.6) * gapZ,
+            w: gapX * 0.82,
+            d: gapZ * 0.82,
+            height: 0.16,
+            shape: cell === 'drone' || cell === 'bomber' ? 'enemyDrone' : cell === 'star' ? 'shieldStar' : 'box',
+            onActivate: () => actAir3D({ type: 'lane', lane: c }),
+          });
+        }
+      }
+      for (let c = 0; c < airLanes; c++) {
+        const isJet = c === air3D.jetCol;
+        out.push({
+          id: `jet-lane-${c}`,
+          label: isJet ? '' : String(c + 1),
+          color: isJet ? 0x0ea5e9 : 0x1e293b,
+          emissive: isJet ? 0x0284c7 : 0,
+          x: c * gapX - offX,
+          z: 3.1,
+          w: gapX * 0.86,
+          d: gapZ * 0.86,
+          height: 0.24,
+          shape: isJet ? 'aircraftJet' : 'box',
+          onActivate: () => actAir3D({ type: 'lane', lane: c }),
+        });
+      }
     } else {
       const word = quizState.targetWord || 'CLOUD';
       const tries = quizState.tries || [];
@@ -1279,6 +1593,11 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
     diceState,
     spellingState,
     wordCrossState,
+    miner3D,
+    minerSize,
+    stepMiner3D,
+    air3D,
+    actAir3D,
     score,
     reportScore,
     resetTurnTimer,
@@ -1386,31 +1705,41 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
   }, [cfg, reportScore, resetTurnTimer, score]);
 
   useEffect(() => {
-    if (game.engine !== 'snake' && game.engine !== '2048') return;
+    if (game.engine !== 'snake' && game.engine !== '2048' && game.engine !== 'miner' && game.engine !== 'aircraft') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const k = e.key.toLowerCase();
+      if (game.engine === 'aircraft') {
+        if (k === 'arrowleft' || k === 'a') { e.preventDefault(); actAir3D({ type: 'move', delta: -1 }); }
+        else if (k === 'arrowright' || k === 'd') { e.preventDefault(); actAir3D({ type: 'move', delta: 1 }); }
+        else if (k === ' ' || k === 'enter' || k === 'arrowup' || k === 'w') { e.preventDefault(); actAir3D({ type: 'fire' }); }
+        return;
+      }
       if (k === 'arrowup' || k === 'w') {
         e.preventDefault();
         if (game.engine === 'snake') moveSnake(0, -1);
+        else if (game.engine === 'miner') stepMiner3D(0, -1);
         else slide2048('up');
       } else if (k === 'arrowdown' || k === 's') {
         e.preventDefault();
         if (game.engine === 'snake') moveSnake(0, 1);
+        else if (game.engine === 'miner') stepMiner3D(0, 1);
         else slide2048('down');
       } else if (k === 'arrowleft' || k === 'a') {
         e.preventDefault();
         if (game.engine === 'snake') moveSnake(-1, 0);
+        else if (game.engine === 'miner') stepMiner3D(-1, 0);
         else slide2048('left');
       } else if (k === 'arrowright' || k === 'd') {
         e.preventDefault();
         if (game.engine === 'snake') moveSnake(1, 0);
+        else if (game.engine === 'miner') stepMiner3D(1, 0);
         else slide2048('right');
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [game.engine, moveSnake, slide2048]);
+  }, [actAir3D, game.engine, moveSnake, slide2048, stepMiner3D]);
 
   // Initialize Three.js WebGL Studio Renderer once
   useEffect(() => {
@@ -2067,6 +2396,82 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
         {(game.engine === 'trivia' || game.engine === 'math') && (
           <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-xl bg-slate-900/95 border border-slate-700 text-xs text-slate-100 whitespace-nowrap">
             {quizState.prompt} (Click a 3D Answer Plinth)
+          </div>
+        )}
+
+        {game.engine === 'miner' && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/95 border border-slate-700 text-xs text-white max-w-[95%]">
+            <span className="font-mono font-bold text-amber-400 mr-1">
+              Gold {miner3D.gold}/{minerTarget} · ❤️{miner3D.lives}
+            </span>
+            {([
+              { label: 'Left', dx: -1, dy: 0 },
+              { label: 'Up', dx: 0, dy: -1 },
+              { label: 'Down', dx: 0, dy: 1 },
+              { label: 'Right', dx: 1, dy: 0 },
+            ] as const).map((d) => (
+              <button
+                key={d.label}
+                type="button"
+                onClick={() => stepMiner3D(d.dx, d.dy)}
+                className="px-2.5 py-1 rounded bg-slate-800 hover:bg-amber-600 font-bold uppercase cursor-pointer"
+              >
+                {d.label}
+              </button>
+            ))}
+            {(miner3D.over || miner3D.won) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMiner3D(makeMiner3D());
+                  resetTurnTimer();
+                }}
+                className="px-3 py-1 rounded bg-emerald-600 font-bold cursor-pointer"
+              >
+                Restart Mine
+              </button>
+            )}
+          </div>
+        )}
+
+        {game.engine === 'aircraft' && (
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900/95 border border-slate-700 text-xs text-white max-w-[95%]">
+            <span className="font-mono font-bold text-sky-400 mr-1">
+              Wave {air3D.wave} · 🛡️{air3D.shields}
+            </span>
+            <button
+              type="button"
+              onClick={() => actAir3D({ type: 'move', delta: -1 })}
+              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-sky-600 font-bold uppercase cursor-pointer"
+            >
+              Left
+            </button>
+            <button
+              type="button"
+              onClick={() => actAir3D({ type: 'fire' })}
+              className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 font-extrabold uppercase cursor-pointer"
+            >
+              Fire Laser
+            </button>
+            <button
+              type="button"
+              onClick={() => actAir3D({ type: 'move', delta: 1 })}
+              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-sky-600 font-bold uppercase cursor-pointer"
+            >
+              Right
+            </button>
+            {(air3D.over || air3D.won) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAir3D(makeAir3D());
+                  resetTurnTimer();
+                }}
+                className="px-3 py-1 rounded bg-emerald-600 font-bold cursor-pointer"
+              >
+                New Sortie
+              </button>
+            )}
           </div>
         )}
       </div>

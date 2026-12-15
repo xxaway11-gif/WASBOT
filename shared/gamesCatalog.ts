@@ -14,7 +14,9 @@ export type GameEngineType =
   | 'football'
   | 'dicecasino'
   | 'wordcross'
-  | 'spelling';
+  | 'spelling'
+  | 'miner'
+  | 'aircraft';
 
 export type GameCategory =
   | 'Board & Strategy'
@@ -109,6 +111,14 @@ export function applyDifficultyToConfig(
   } else if (engine === 'simon') {
     cfg.tempo = level === 'Easy' ? 620 : level === 'Mid' ? 460 : 300;
     if (level === 'Hard') cfg.pads = Math.max(6, Number(cfg.pads || 4));
+  } else if (engine === 'miner') {
+    cfg.size = level === 'Easy' ? 6 : level === 'Mid' ? 6 : 7;
+    cfg.bombs = level === 'Easy' ? 4 : level === 'Mid' ? 7 : 10;
+    cfg.target = level === 'Easy' ? 150 : level === 'Mid' ? 240 : 350;
+  } else if (engine === 'aircraft') {
+    cfg.lanes = 7;
+    cfg.waves = level === 'Easy' ? 6 : level === 'Mid' ? 8 : 10;
+    cfg.shields = level === 'Easy' ? 4 : level === 'Mid' ? 3 : 2;
   }
   return cfg;
 }
@@ -347,6 +357,24 @@ const ENGINE_GROUPS: Array<{
       { slug: 'spelling-pidgin', title: 'Nigerian Pidgin Spelling', difficulty: 'Easy', description: 'Spell iconic Naija Pidgin classics (Wahala, Jollof, Sabi, Japa, Suya).', variantConfig: { lang: 'pidgin' } },
       { slug: 'spelling-euro', title: 'French & Spanish Spelling', difficulty: 'Medium', description: 'Spell European romance words with live 30-second countdown rounds.', variantConfig: { lang: 'french' } },
       { slug: 'spelling-africa', title: 'Swahili & Arabic Spelling', difficulty: 'Medium', description: 'Spell Swahili and Arabic words (Asante, Safari, Salam, Habibi).', variantConfig: { lang: 'swahili' } },
+    ],
+  },
+  {
+    engine: 'miner',
+    category: 'Arcade & Reflex',
+    variants: [
+      { slug: 'miner-gold', title: 'Gold Rush Miner', difficulty: 'Easy', description: 'Dig through rock shafts with arrows or up/down/left/right to collect gold & diamonds while dodging hidden bombs.', variantConfig: { size: 6, bombs: 4, target: 150 } },
+      { slug: 'miner-crystal', title: 'Crystal Cavern Miner', difficulty: 'Medium', description: 'Deep underground mining expedition packed with rare diamonds and sneaky blast traps.', variantConfig: { size: 6, bombs: 7, target: 240 } },
+      { slug: 'miner-deep', title: 'Obsidian Deep Miner', difficulty: 'Hard', description: 'High-risk 7×7 deep core excavation—outsmart 10 hidden mines to hit 350 pts.', variantConfig: { size: 7, bombs: 10, target: 350 } },
+    ],
+  },
+  {
+    engine: 'aircraft',
+    category: 'Arcade & Reflex',
+    variants: [
+      { slug: 'aircraft-ace', title: 'Sky Striker Aircraft', difficulty: 'Easy', description: 'Pilot your fighter jet across 7 sky lanes, fire lasers, dodge enemy drones, and grab star shields.', variantConfig: { lanes: 7, waves: 6, shields: 4 } },
+      { slug: 'aircraft-interceptor', title: 'Jet Interceptor Squadron', difficulty: 'Medium', description: 'Fast aerial dogfight across descending alien bomber formations in 2D, 3D, and WhatsApp chat.', variantConfig: { lanes: 7, waves: 8, shields: 3 } },
+      { slug: 'aircraft-galaxy', title: 'Galaxy Wing Commander', difficulty: 'Hard', description: 'Extreme supersonic air combat with rapid enemy waves and limited hull shields.', variantConfig: { lanes: 7, waves: 10, shields: 2 } },
     ],
   },
 ];

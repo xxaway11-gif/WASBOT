@@ -30,6 +30,10 @@ import {
   SimonEngine,
   ReactionEngine,
 } from './engines/MathMemoryArcadeGames';
+import {
+  MinerGameEngine,
+  AircraftGameEngine,
+} from './engines/MinerAndAircraftGames';
 import { isSoundMuted, setSoundMuted } from './soundFx';
 import {
   ArrowLeft,
@@ -317,6 +321,10 @@ export const GameStage: React.FC<GameStageProps> = ({
         return <WordCrossEngine key={gameInstanceKey} game={configuredGame} onScore={handleScore} />;
       case 'spelling':
         return <SpellingEngine key={gameInstanceKey} game={configuredGame} onScore={handleScore} />;
+      case 'miner':
+        return <MinerGameEngine key={gameInstanceKey} game={configuredGame} onScore={handleScore} />;
+      case 'aircraft':
+        return <AircraftGameEngine key={gameInstanceKey} game={configuredGame} onScore={handleScore} />;
     }
   };
 
@@ -825,14 +833,28 @@ export const GameStage: React.FC<GameStageProps> = ({
 
                     {activeRoom.status === 'playing' && (
                       <div className="flex flex-col gap-2">
-                        {configuredGame.engine === 'snake' && (
+                        {(configuredGame.engine === 'snake' || configuredGame.engine === 'miner') && (
                           <div className="flex flex-wrap items-center gap-1.5">
-                            {['up', 'down', 'left', 'right', 'up×3', 'down×3', 'left×3', 'right×3'].map((mv) => (
+                            {['up', 'down', 'left', 'right', 'up×2', 'down×2', 'left×2', 'right×2'].map((mv) => (
                               <button
                                 key={mv}
                                 type="button"
                                 onClick={() => void sendRoomMove(mv)}
                                 className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-mono font-extrabold uppercase cursor-pointer"
+                              >
+                                {mv}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {configuredGame.engine === 'aircraft' && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {['left', 'fire', 'right', '1', '2', '3', '4', '5', '6', '7'].map((mv) => (
+                              <button
+                                key={mv}
+                                type="button"
+                                onClick={() => void sendRoomMove(mv)}
+                                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-mono font-extrabold uppercase cursor-pointer"
                               >
                                 {mv}
                               </button>
@@ -858,8 +880,10 @@ export const GameStage: React.FC<GameStageProps> = ({
                             value={moveInput}
                             onChange={(e) => setMoveInput(e.target.value)}
                             placeholder={
-                              configuredGame.engine === 'snake'
-                                ? 'Enter move (e.g. up×3, right×4, up×2 right×2)...'
+                              configuredGame.engine === 'snake' || configuredGame.engine === 'miner'
+                                ? 'Enter move (e.g. up×2, right×3, down)...'
+                                : configuredGame.engine === 'aircraft'
+                                ? 'Enter move (e.g. fire, left, right, 3 fire)...'
                                 : 'Enter move (e.g. 5, rock, 2 3, guess)...'
                             }
                             className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#202C33] text-xs text-slate-900 dark:text-white"
