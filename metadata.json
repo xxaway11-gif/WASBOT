@@ -1,0 +1,6 @@
+{
+  "name": "WASBOT.io",
+  "description": "Lightweight WhatsApp automation platform with QR and phone pairing, Render keep-alive engine, 108 interactive games, and Gemini AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
