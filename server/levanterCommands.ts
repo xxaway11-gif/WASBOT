@@ -7,6 +7,7 @@ import {
 } from '../shared/levanterCatalog.ts';
 import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
 import { askGemini } from './geminiService.ts';
+import { smartOfflineAnswer } from './smartOfflineBrain.ts';
 
 interface ChatMemoryStore {
   budgets: Array<{ amount: number; note: string }>;
@@ -183,14 +184,14 @@ export function renderLevanterMenu(prefix: string, filterArg: string): string {
     return `🚀 *WASBOT.io FULL MENU (${ALL_CAPABILITIES.length.toLocaleString()}+ Commands)*
 _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 
-⚡ *1. Core Bot & Status*
-• \`${prefix}alive\` — Bot status, RAM, uptime & Keep-Alive
-• \`${prefix}list\` — Active modules & command directory
-• \`${prefix}help\` — Quick command & multiplayer guide
-• \`${prefix}afk <reason|off>\` — Away auto-responder
+⚡ *1. Core Bot, Offline Brain & Chat Tools*
+• \`${prefix}alive\` — Bot status, RAM, uptime, Offline Brain & Keep-Alive
+• \`${prefix}offline [on|off]\` — Force 100% local Offline Smart Brain mode
+• \`${prefix}clearchat\` — Clear active chat game & deleted caches
+• \`${prefix}list\` · \`${prefix}help\` · \`${prefix}afk <reason|off>\`
 
 🎮 *2. WASBOT GAMES TAB (${GAMES_CATALOG.length} Live Games)*
-• \`${prefix}games [easy|mid|hard]\` — Open Big & Bold WhatsApp Games Menu
+• \`${prefix}games [easy|mid|hard]\` — List *ALL ${GAMES_CATALOG.length} Games* Big & Bold
 • \`${prefix}start <game> [easy|mid|hard] [skip]\` — Pre-game Setup (or skip straight in)
 • \`${prefix}random [easy|mid|hard]\` · \`${prefix}autogen [level]\` — Random or Auto-Generated Game
 • \`${prefix}mp <game>\` — *Multi-User Setup & Lobby* (\`${prefix}enter\` · \`${prefix}go\`)
@@ -204,15 +205,15 @@ _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 • \`${prefix}block\` / \`${prefix}unblock\` · \`${prefix}getjids\` · \`${prefix}broadcast\` · \`${prefix}forward\`
 
 📂 *4. Browse All Categories*
-• \`${prefix}m ai\` — Gemini AI tools & 220 specialists
+• \`${prefix}m ai\` — Smart AI Brain (Online + Offline) & 220 specialists
 • \`${prefix}m group\` — Levanter Admin & Anti-Spam
-• \`${prefix}m games\` — ${GAMES_CATALOG.length} Playable Chat & 3D Games
+• \`${prefix}m games\` — All ${GAMES_CATALOG.length} Playable Chat & 3D Games
 • \`${prefix}m tools\` — 150 Text Styles & Encoders
 • \`${prefix}m convert\` — 180 Unit & Math Calculators
 • \`${prefix}m fun\` — Jokes, Dice, 8-Ball & Social
 • \`${prefix}m util\` — QR, Budget, Todo, Notes, Passwords
 
-🔎 *Search:* \`${prefix}find <word>\` or \`${prefix}all 1\``;
+💡 _Smart Understanding:_ Ask naturally like *"play random game"*, *"what is 25*4"*, or *"show deleted messages"* — even with no dot or offline!`;
   }
 
   const aliasCat: Record<string, string> = {
@@ -710,8 +711,8 @@ Type \`${prefix}menu\` for all categories or \`${prefix}list\` for modules.`;
       const fullPrompt = rolePrefix ? `${rolePrefix}\n\n${trimmed}` : trimmed;
       const res = await askGemini(fullPrompt, { systemInstruction: systemPrompt });
       return res.text;
-    } catch (err) {
-      return `Gemini AI error: ${err instanceof Error ? err.message : 'Request failed'}`;
+    } catch {
+      return smartOfflineAnswer(trimmed, { cmdName: c });
     }
   }
 

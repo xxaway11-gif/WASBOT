@@ -10,12 +10,15 @@ import {
   DisconnectReason,
   Browsers,
   downloadMediaMessage,
+  downloadContentFromMessage,
+  normalizeMessageContent,
   getContentType,
   type WASocket,
   type WAMessage,
 } from '@whiskeysockets/baileys';
 import { askGemini, translateWithGemini } from './geminiService.ts';
 import {
+  clearChatGameSession,
   handleActiveGameReply,
   handleChatGameCommand,
   hasActiveChatGame,
@@ -23,6 +26,14 @@ import {
   type MultiplayerRoomPublic,
 } from './gamesEngine.ts';
 import { handleExtendedLevanterCommand } from './levanterCommands.ts';
+import {
+  findClosestCommand,
+  isGeminiConfigured,
+  isOfflineModeForced,
+  setOfflineModeForced,
+  smartOfflineAnswer,
+  understandNaturalCommand,
+} from './smartOfflineBrain.ts';
 import {
   listCustomCommands,
   upsertCustomCommand,
@@ -170,7 +181,9 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'showdeletedchats', 'showdeleted', 'deletedchats', 'showdeletedtext', 'shoulddeletedtext',
   'shoulddeletedchats', 'addcmd', 'delcmd', 'removecmd', 'mycmds', 'customcmds',
   'kick', 'add', 'promote', 'demote', 'mute', 'unmute', 'invite', 'revoke', 'gname', 'gdesc',
-  'ison', 'sticker',
+  'ison', 'sticker', 'offline', 'offlinemode', 'clearchat', 'clear', 'cls', 'wipechat',
+  'allgames', 'gamelist', 'motivate', 'story', 'poem', 'plan', 'advice', 'ask', 'gpt', 'gemini',
+  'autowork', 'autoreply',
 ]);
 
 interface CachedIncomingMsg {
@@ -222,7 +235,7 @@ export class WhatsAppBotManager {
   private lastError: string | null = null;
   private prefix: string;
   private botMode: 'public' | 'private' = 'public';
-  private geminiAutoReply = false;
+  private geminiAutoReply = true;
   private geminiSystemPrompt =
     'You are WASBOT.io AI, a fast, witty, concise WhatsApp assistant built on Levanter architecture.';
   private afkReason: string | null = null;
@@ -236,6 +249,7 @@ export class WhatsAppBotManager {
   private sentMessageIds = new Set<string>();
 
   // Privacy, Anti-Delete, View-Once, Anti-Block & Chat Sync stores
+  private rawMessageById = new Map<string, WAMessage>();
   private recentMessages = new Map<string, CachedIncomingMsg>();
   private recentMediaMessages = new Map<string, CachedMediaMsg>();
   private deletedTexts: DeletedTextRecord[] = [];
@@ -265,6 +279,7 @@ export class WhatsAppBotManager {
   private savedViewOnceCount = 0;
   private lastViewOnceByChat = new Map<string, WAMessage>();
   private lastViewOnceGlobal: WAMessage | null = null;
+  private lastViewOnceError: string | null = null;
   private viewOnceVault: ViewOnceVaultItem[] = [];
 
   private trackSentMessage(id?: string | null): void {
@@ -464,26 +479,61 @@ export class WhatsAppBotManager {
     return rawJid ? rawJid.replace(/:\d+@/, '@') : '';
   }
 
+  private getSelfJids(): string[] {
+    const out = new Set<string>();
+    const rawId = this.sock?.user?.id;
+    if (rawId) out.add(rawId.replace(/:\d+@/, '@'));
+    const rawLid = (this.sock?.user as { lid?: string } | undefined)?.lid;
+    if (rawLid) out.add(rawLid.replace(/:\d+@/, '@'));
+    if (this.phoneNumber) out.add(`${this.phoneNumber}@s.whatsapp.net`);
+    return Array.from(out);
+  }
+
+  private isSelfChat(remoteJid: string): boolean {
+    const clean = remoteJid.replace(/:\d+@/, '@');
+    return this.getSelfJids().some((s) => s === clean);
+  }
+
+  private cacheRawMessage(msg: WAMessage): void {
+    const id = msg.key?.id;
+    if (!id || !msg.message) return;
+    this.rawMessageById.set(id, msg);
+    if (this.rawMessageById.size > 600) {
+      const oldest = this.rawMessageById.keys().next().value;
+      if (oldest) this.rawMessageById.delete(oldest);
+    }
+  }
+
   private unwrapMessageContent(
     msgContent: Record<string, unknown> | undefined | null
   ): Record<string, unknown> | null {
-    let cur = msgContent;
-    for (let depth = 0; depth < 5 && cur && typeof cur === 'object'; depth++) {
-      if (cur.ephemeralMessage && typeof cur.ephemeralMessage === 'object') {
-        cur = (cur.ephemeralMessage as { message?: Record<string, unknown> }).message;
+    if (!msgContent || typeof msgContent !== 'object') return null;
+    let cur: Record<string, unknown> | undefined = msgContent;
+    for (let depth = 0; depth < 8 && cur && typeof cur === 'object'; depth++) {
+      const baileysNorm: Record<string, unknown> | undefined = normalizeMessageContent(
+        cur as Parameters<typeof normalizeMessageContent>[0]
+      ) as Record<string, unknown> | undefined;
+      if (baileysNorm && baileysNorm !== cur) {
+        cur = baileysNorm;
         continue;
       }
       if (cur.deviceSentMessage && typeof cur.deviceSentMessage === 'object') {
-        cur = (cur.deviceSentMessage as { message?: Record<string, unknown> }).message;
-        continue;
+        const innerMsg: Record<string, unknown> | undefined = (
+          cur.deviceSentMessage as { message?: Record<string, unknown> }
+        ).message;
+        if (innerMsg) {
+          cur = innerMsg;
+          continue;
+        }
       }
-      if (cur.documentWithCaptionMessage && typeof cur.documentWithCaptionMessage === 'object') {
-        cur = (cur.documentWithCaptionMessage as { message?: Record<string, unknown> }).message;
-        continue;
-      }
-      if (cur.editedMessage && typeof cur.editedMessage === 'object') {
-        cur = (cur.editedMessage as { message?: Record<string, unknown> }).message;
-        continue;
+      if (cur.botInvokeMessage && typeof cur.botInvokeMessage === 'object') {
+        const innerMsg: Record<string, unknown> | undefined = (
+          cur.botInvokeMessage as { message?: Record<string, unknown> }
+        ).message;
+        if (innerMsg) {
+          cur = innerMsg;
+          continue;
+        }
       }
       break;
     }
@@ -496,66 +546,107 @@ export class WhatsAppBotManager {
     mentionedJid?: string[];
     quotedMessage?: Record<string, unknown>;
   } | null {
-    const inner = this.unwrapMessageContent(rawMsg?.message as Record<string, unknown> | undefined);
-    if (!inner) return null;
-    for (const k of [
-      'extendedTextMessage',
-      'imageMessage',
-      'videoMessage',
-      'audioMessage',
-      'documentMessage',
-      'stickerMessage',
-    ]) {
-      const part = inner[k] as
-        | {
+    const root = rawMsg?.message as Record<string, unknown> | undefined;
+    if (!root) return null;
+    const candidates: Array<Record<string, unknown>> = [root];
+    const unwrapped = this.unwrapMessageContent(root);
+    if (unwrapped && unwrapped !== root) candidates.unshift(unwrapped);
+
+    for (const obj of candidates) {
+      for (const val of Object.values(obj)) {
+        if (val && typeof val === 'object' && 'contextInfo' in val) {
+          const ci = (val as {
             contextInfo?: {
               stanzaId?: string;
               participant?: string;
               mentionedJid?: string[];
               quotedMessage?: Record<string, unknown>;
             };
+          }).contextInfo;
+          if (ci && (ci.quotedMessage || ci.stanzaId || ci.mentionedJid?.length)) {
+            return ci;
           }
-        | undefined;
-      if (part?.contextInfo) return part.contextInfo;
+        }
+      }
     }
     return null;
+  }
+
+  private normalizeMediaWrapperObject(
+    mediaKey: 'imageMessage' | 'videoMessage' | 'audioMessage' | 'ptvMessage',
+    mediaObj: Record<string, unknown>
+  ): Record<string, unknown> {
+    const clone: Record<string, unknown> = { ...mediaObj, viewOnce: false };
+    if (!clone.url && typeof clone.directPath === 'string' && clone.directPath.trim()) {
+      const dp = clone.directPath.trim();
+      clone.url = dp.startsWith('http') ? dp : `https://mmg.whatsapp.net${dp.startsWith('/') ? '' : '/'}${dp}`;
+    }
+    if (mediaKey === 'ptvMessage') {
+      return { videoMessage: clone };
+    }
+    return { [mediaKey]: clone };
   }
 
   private extractViewOncePayload(
     msgContent: Record<string, unknown> | undefined | null,
     allowDirectMediaFallback = false
   ): Record<string, unknown> | null {
-    let cur = this.unwrapMessageContent(msgContent);
-    for (let depth = 0; depth < 6 && cur && typeof cur === 'object'; depth++) {
-      const voWrapper =
-        (cur.viewOnceMessage as { message?: Record<string, unknown> } | undefined)?.message ||
-        (cur.viewOnceMessageV2 as { message?: Record<string, unknown> } | undefined)?.message ||
-        (cur.viewOnceMessageV2Extension as { message?: Record<string, unknown> } | undefined)?.message;
-      if (voWrapper) {
-        cur = this.unwrapMessageContent(voWrapper) || voWrapper;
-        for (const mediaKey of ['imageMessage', 'videoMessage', 'audioMessage', 'ptvMessage'] as const) {
-          const mediaObj = cur[mediaKey] as Record<string, unknown> | undefined;
-          if (mediaObj) {
-            if (mediaKey === 'ptvMessage') {
-              return { videoMessage: { ...mediaObj, viewOnce: false } };
-            }
-            return { [mediaKey]: { ...mediaObj, viewOnce: false } };
-          }
+    if (!msgContent || typeof msgContent !== 'object') return null;
+
+    // Deep recursive finder across nested WhatsApp wrappers (viewOnceMessage, viewOnceMessageV2,
+    // viewOnceMessageV2Extension, ephemeralMessage, deviceSentMessage, associatedChildMessage, etc.)
+    const scan = (
+      node: unknown,
+      insideViewOnceWrapper: boolean,
+      depth: number
+    ): Record<string, unknown> | null => {
+      if (!node || typeof node !== 'object' || depth > 8) return null;
+      const obj = node as Record<string, unknown>;
+
+      for (const voKey of ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'] as const) {
+        const wrapped = obj[voKey] as { message?: Record<string, unknown> } | undefined;
+        if (wrapped?.message) {
+          const hit = scan(wrapped.message, true, depth + 1);
+          if (hit) return hit;
         }
-        return cur;
       }
 
-      // Baileys v7 marks imageMessage/videoMessage/audioMessage/ptvMessage with direct viewOnce: true
       for (const mediaKey of ['imageMessage', 'videoMessage', 'audioMessage', 'ptvMessage'] as const) {
-        const mediaObj = cur[mediaKey] as (Record<string, unknown> & { viewOnce?: boolean }) | undefined;
-        if (mediaObj && (mediaObj.viewOnce || allowDirectMediaFallback)) {
-          if (mediaKey === 'ptvMessage') {
-            return { videoMessage: { ...mediaObj, viewOnce: false } };
+        const mediaObj = obj[mediaKey] as (Record<string, unknown> & { viewOnce?: boolean }) | undefined;
+        if (mediaObj && typeof mediaObj === 'object') {
+          if (insideViewOnceWrapper || Boolean(mediaObj.viewOnce) || allowDirectMediaFallback) {
+            return this.normalizeMediaWrapperObject(mediaKey, mediaObj);
           }
-          return { [mediaKey]: { ...mediaObj, viewOnce: false } };
         }
       }
-      break;
+
+      for (const wrapKey of [
+        'ephemeralMessage',
+        'deviceSentMessage',
+        'documentWithCaptionMessage',
+        'editedMessage',
+        'associatedChildMessage',
+        'botInvokeMessage',
+        'groupStatusMessage',
+        'groupStatusMessageV2',
+        'pollCreationOptionImageMessage',
+      ] as const) {
+        const inner = (obj[wrapKey] as { message?: Record<string, unknown> } | undefined)?.message;
+        if (inner) {
+          const hit = scan(inner, insideViewOnceWrapper, depth + 1);
+          if (hit) return hit;
+        }
+      }
+
+      return null;
+    };
+
+    const directHit = scan(msgContent, false, 0);
+    if (directHit) return directHit;
+
+    const normalized = this.unwrapMessageContent(msgContent);
+    if (normalized && normalized !== msgContent) {
+      return scan(normalized, false, 0);
     }
     return null;
   }
@@ -813,17 +904,75 @@ export class WhatsAppBotManager {
         innerType === 'ptvMessage'
           ? { videoMessage: { ...(voWrapper.ptvMessage as Record<string, unknown>), viewOnce: false } }
           : voWrapper;
-      const fakeMsg = { ...targetMsg, message: normalizedWrapper } as WAMessage;
-      const buffer = await downloadMediaMessage(fakeMsg, 'buffer', {}, {
-        logger,
-        reuploadRequest: this.sock.updateMediaMessage,
-      });
-      if (!Buffer.isBuffer(buffer)) return false;
-
-      const mediaMeta = (normalizedWrapper[innerType === 'ptvMessage' ? 'videoMessage' : innerType] || {}) as {
+      const targetMediaKey = innerType === 'ptvMessage' ? 'videoMessage' : innerType;
+      const mediaMeta = (normalizedWrapper[targetMediaKey] || {}) as {
         mimetype?: string;
         caption?: string;
+        url?: string;
+        directPath?: string;
+        mediaKey?: Uint8Array | Buffer | string;
+        jpegThumbnail?: Uint8Array | Buffer;
       };
+
+      let buffer: Buffer | null = null;
+      const fakeMsg = { ...targetMsg, message: normalizedWrapper } as WAMessage;
+
+      try {
+        const dl = await downloadMediaMessage(fakeMsg, 'buffer', {}, {
+          logger,
+          reuploadRequest: this.sock.updateMediaMessage,
+        });
+        if (Buffer.isBuffer(dl)) buffer = dl;
+      } catch (firstErr) {
+        // Fallback: decrypt straight from mediaKey + directPath/url via Baileys downloadContentFromMessage
+        if (mediaMeta.mediaKey && (mediaMeta.directPath || mediaMeta.url)) {
+          try {
+            const mediaTypeArg =
+              kind === 'image' ? 'image' : kind === 'video' ? 'video' : 'audio';
+            const normalizedMediaKey =
+              typeof mediaMeta.mediaKey === 'string'
+                ? Buffer.from(mediaMeta.mediaKey, 'base64')
+                : mediaMeta.mediaKey;
+            const stream = await downloadContentFromMessage(
+              {
+                mediaKey: normalizedMediaKey,
+                directPath: mediaMeta.directPath,
+                url: mediaMeta.url,
+              },
+              mediaTypeArg
+            );
+            const chunks: Buffer[] = [];
+            for await (const chunk of stream) {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            }
+            if (chunks.length > 0) buffer = Buffer.concat(chunks);
+          } catch (secondErr) {
+            this.lastViewOnceError =
+              secondErr instanceof Error
+                ? secondErr.message
+                : firstErr instanceof Error
+                ? firstErr.message
+                : 'Media decryption failed';
+          }
+        } else if (kind === 'image' && mediaMeta.jpegThumbnail && mediaMeta.jpegThumbnail.length > 0) {
+          // If WhatsApp stripped mediaKey on an old quoted placeholder, recover embedded thumbnail preview
+          buffer = Buffer.from(mediaMeta.jpegThumbnail);
+        } else {
+          this.lastViewOnceError =
+            firstErr instanceof Error
+              ? firstErr.message
+              : 'WhatsApp stripped encryption keys for that older View-Once message.';
+        }
+      }
+
+      if (!buffer || buffer.length === 0) {
+        if (this.lastViewOnceError) {
+          this.pushLog('system', 'View-Once', `VV unwrap warning: ${this.lastViewOnceError}`);
+        }
+        return false;
+      }
+
+      this.lastViewOnceError = null;
       const sender = options?.senderName || targetMsg.pushName || 'Contact';
       const vaultItem: ViewOnceVaultItem = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -836,17 +985,18 @@ export class WhatsAppBotManager {
         capturedAt: new Date().toISOString(),
       };
       this.viewOnceVault.unshift(vaultItem);
-      this.viewOnceVault = this.viewOnceVault.slice(0, 20);
+      this.viewOnceVault = this.viewOnceVault.slice(0, 30);
       this.savedViewOnceCount += 1;
 
       const ok = await this.sendVaultItemToChat(vaultItem, destJid, notePrefix);
       if (ok) {
         this.pushLog('system', 'Anti-VV', `Unlocked View-Once ${kind} from ${sender} (#${this.savedViewOnceCount}).`);
-        this.emitState();
       }
+      this.emitState();
       return ok;
     } catch (err) {
-      this.pushLog('system', 'View-Once', `VV unwrap warning: ${err instanceof Error ? err.message : 'Unable to download media'}`);
+      this.lastViewOnceError = err instanceof Error ? err.message : 'Unable to download media';
+      this.pushLog('system', 'View-Once', `VV unwrap warning: ${this.lastViewOnceError}`);
     }
     return false;
   }
@@ -1088,11 +1238,32 @@ export class WhatsAppBotManager {
         }
       });
 
-      sock.ev.on('messages.update', (updates) => {
+      sock.ev.on('messages.update', async (updates) => {
         for (const item of updates) {
           const msgId = item.key?.id;
           if (!msgId) continue;
           const upd = item.update as Record<string, unknown>;
+
+          // Handle late-decrypted / retried View-Once or message payload delivered via messages.update
+          if (upd.message && typeof upd.message === 'object') {
+            const updatedMsg = {
+              key: item.key,
+              message: upd.message as WAMessage['message'],
+            } as WAMessage;
+            this.cacheRawMessage(updatedMsg);
+            const rJid = item.key?.remoteJid;
+            if (rJid && this.extractViewOncePayload(upd.message as Record<string, unknown>)) {
+              this.lastViewOnceByChat.set(rJid, updatedMsg);
+              const altJid = (item.key as { remoteJidAlt?: string } | undefined)?.remoteJidAlt;
+              if (altJid) this.lastViewOnceByChat.set(altJid, updatedMsg);
+              this.lastViewOnceGlobal = updatedMsg;
+              const selfJid = this.getSelfJid() || rJid;
+              if (this.isPluginOn('antivv') || this.antivvVoiceNote || this.antivvVideo) {
+                await this.unwrapViewOnce(updatedMsg, selfJid, `🔓 *Anti-VV*`, {}).catch(() => false);
+              }
+            }
+          }
+
           const stub = upd.messageStubType;
           const isRevoke = stub === 1 || stub === 68 || upd.message === null;
           if (!isRevoke) continue;
@@ -1114,7 +1285,12 @@ export class WhatsAppBotManager {
           const remoteJid = msg.key.remoteJid;
           if (!remoteJid || remoteJid === 'status@broadcast') continue;
 
+          // Cache EVERY incoming message (media, view-once, text) by stanzaId so .vv can ALWAYS retrieve original keys
+          this.cacheRawMessage(msg);
+
           this.knownChatJids.add(remoteJid);
+          const remoteJidAlt = (msg.key as { remoteJidAlt?: string }).remoteJidAlt;
+          if (remoteJidAlt) this.knownChatJids.add(remoteJidAlt);
           const senderId = msg.key.participant || remoteJid;
           const senderLabel = msg.pushName || senderId.split('@')[0];
 
@@ -1165,12 +1341,24 @@ export class WhatsAppBotManager {
           // Detect and save View-Once media for .vv, .antivv, .antivvoicenote, .antivvideo
           if (this.extractViewOncePayload(msg.message as Record<string, unknown>)) {
             this.lastViewOnceByChat.set(remoteJid, msg);
+            if (remoteJidAlt) this.lastViewOnceByChat.set(remoteJidAlt, msg);
             this.lastViewOnceGlobal = msg;
             const selfJid = this.getSelfJid() || remoteJid;
             if (this.isPluginOn('antivv') || this.antivvVoiceNote || this.antivvVideo) {
-              await this.unwrapViewOnce(msg, selfJid, `🔓 *Anti-VV* from *${senderLabel}*`, {
-                senderName: senderLabel,
-              }).catch(() => false);
+              const deliveredToSelf = await this.unwrapViewOnce(
+                msg,
+                selfJid,
+                `🔓 *Anti-VV* from *${senderLabel}*`,
+                { senderName: senderLabel }
+              ).catch(() => false);
+              if (!deliveredToSelf && selfJid !== remoteJid) {
+                await this.unwrapViewOnce(
+                  msg,
+                  remoteJid,
+                  `🔓 *Anti-VV* from *${senderLabel}*`,
+                  { senderName: senderLabel }
+                ).catch(() => false);
+              }
             }
           }
 
@@ -1240,7 +1428,7 @@ export class WhatsAppBotManager {
           if (!pfxHit && !isFromMe && this.blockedWordRules.length > 0) {
             const matchedRule = this.blockedWordRules.find(
               (r) =>
-                (r.scope === 'world' || r.scope === 'global' || r.scope === remoteJid) &&
+                (r.scope === 'world' || r.scope === 'global' || r.scope === remoteJid || r.scope === remoteJidAlt) &&
                 lowerText.includes(r.word)
             );
             if (matchedRule) {
@@ -1255,12 +1443,16 @@ export class WhatsAppBotManager {
             }
           }
 
+          // Auto-work in EVERY chat (DMs, Groups & Self-Chat) without requiring a command prefix!
+          const allowAutoChatReply =
+            !isFromMe || this.isSelfChat(remoteJid) || Boolean(remoteJidAlt && this.isSelfChat(remoteJidAlt));
+
           const reply = await this.processIncomingText(
             remoteJid,
             text,
             senderLabel,
             senderId,
-            false,
+            allowAutoChatReply && this.geminiAutoReply,
             msg
           );
           if (reply) {
@@ -1382,7 +1574,8 @@ export class WhatsAppBotManager {
     senderName: string,
     senderId: string,
     forceAiFallback = false,
-    rawMsg?: WAMessage
+    rawMsg?: WAMessage,
+    allowFuzzy = true
   ): Promise<string | null> {
     const trimmed = rawText.trim();
     const p = this.prefix;
@@ -1410,10 +1603,11 @@ export class WhatsAppBotManager {
     }
 
     let withoutPrefix = '';
+    const activeGame = this.isPluginOn('games') && hasActiveChatGame(chatId);
     if (matchedPrefix) {
       withoutPrefix = trimmed.slice(matchedPrefix.length).trim();
     } else {
-      if (this.isPluginOn('games') && hasActiveChatGame(chatId)) {
+      if (activeGame) {
         const gameReply = handleActiveGameReply(chatId, trimmed, p, senderId, senderName);
         if (gameReply) return gameReply;
       }
@@ -1422,30 +1616,34 @@ export class WhatsAppBotManager {
       const isSavedCustomTrigger = listCustomCommands().some((c) => c.trigger === firstToken);
       if (PREFIX_FREE_SHORTCUTS.has(firstToken) || isSavedCustomTrigger) {
         withoutPrefix = trimmed;
-      } else if (this.afkReason && !trimmed.toLowerCase().includes('afk')) {
-        return `💤 *AFK Auto-Reply:* Currently away — _"${this.afkReason}"_`;
-      } else if ((this.geminiAutoReply || forceAiFallback) && this.isPluginOn('gemini')) {
-        try {
+      } else {
+        const naturalIntent = understandNaturalCommand(trimmed, activeGame);
+        if (naturalIntent) {
+          withoutPrefix = naturalIntent.args
+            ? `${naturalIntent.cmd} ${naturalIntent.args}`
+            : naturalIntent.cmd;
+        } else if (this.afkReason && !trimmed.toLowerCase().includes('afk')) {
+          return `💤 *AFK Auto-Reply:* Currently away — _"${this.afkReason}"_`;
+        } else if ((this.geminiAutoReply || forceAiFallback) && this.isPluginOn('gemini')) {
           const res = await askGemini(trimmed, {
             systemInstruction: this.geminiSystemPrompt,
             timeoutMs: 9000,
           });
           return res.text;
-        } catch (err) {
-          return `Gemini AI error: ${err instanceof Error ? err.message : 'Request failed'}`;
+        } else {
+          return null;
         }
-      } else {
-        return null;
       }
     }
 
     const spaceIdx = withoutPrefix.search(/\s/);
-    const cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
+    const rawCmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
+    const cmd = rawCmd === 'allgames' || rawCmd === 'gamelist' ? 'games' : rawCmd;
     const args = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
 
     if (cmd === 'ping' || cmd === 'p') {
       const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
-      return `⚡ *Pong!* Latency: < 12ms · RAM: *${memMb} MB* · Commands: *${ALL_CAPABILITIES.length}+*`;
+      return `⚡ *Pong!* Latency: < 12ms · RAM: *${memMb} MB* · Commands: *${ALL_CAPABILITIES.length}+* · Brain: *${isGeminiConfigured() ? 'Hybrid AI' : 'Offline Smart Brain'}*`;
     }
 
     if (cmd === 'alive' || cmd === 'a' || cmd === 'status') {
@@ -1457,8 +1655,71 @@ export class WhatsAppBotManager {
 🟢 *Status:* ${this.connectionState === 'connected' ? 'Connected to WhatsApp' : 'Web & Engine Ready'}
 ⏱️ *Uptime:* ${mins}m ${uptimeSec % 60}s · *RAM:* ${memMb} MB
 🧩 *Plugins:* ${activeCount}/${this.plugins.length} active · *Commands:* ${ALL_CAPABILITIES.length}+
-🎮 *Games:* ${GAMES_CATALOG.length} (Solo + Unlimited MP)
+⚡ *Auto-Work (Every Chat):* ${this.geminiAutoReply ? '*ON* (Replies & protects automatically)' : 'Commands Only'}
+🎮 *Games:* ${GAMES_CATALOG.length} (Big Board + Multi-User)
+🧠 *Smart Brain:* ${isGeminiConfigured() ? 'Gemini Hybrid + Offline Smart Brain' : 'Offline Smart Brain (100% Local)'}
+📴 *Offline Mode:* ${isOfflineModeForced() ? 'Forced ON' : 'Auto Hybrid'}
 🛡️ *Render Keep-Alive:* Active (9m heartbeat)`;
+    }
+
+    if (cmd === 'autowork' || cmd === 'autoreply') {
+      const argLow = args.toLowerCase();
+      if (argLow === 'status') {
+        return `⚡ *Auto-Work Mode:* ${this.geminiAutoReply ? '*ON* (Active automatically in every chat without commands!)' : '*OFF* (Commands & shortcuts only)'}`;
+      }
+      const next = argLow === 'on' ? true : argLow === 'off' ? false : !this.geminiAutoReply;
+      this.updateSettings({ geminiAutoReply: next });
+      return next
+        ? `⚡ *Auto-Work Mode: ON*\nWASBOT.io now works automatically in every chat (DMs, Groups & Self-Chat) — auto-replying intelligently, capturing View-Once & deleted media, and running games even when no command is typed!`
+        : `⚡ *Auto-Work Auto-Reply paused.* Background protections (Anti-VV, Anti-Delete, Chat Sync) remain active.`;
+    }
+
+    if (cmd === 'offline' || cmd === 'offlinemode') {
+      const argLow = args.toLowerCase();
+      if (argLow === 'status') {
+        return `📴 *Offline Smart Brain:* ${isOfflineModeForced() ? '*FORCED ON* (100% Local)' : '*AUTO HYBRID* (Local offline engine + Gemini cloud when available)'}\nToggle with \`${p}offline on\` or \`${p}offline off\`.`;
+      }
+      const next = argLow === 'on' ? true : argLow === 'off' ? false : !isOfflineModeForced();
+      setOfflineModeForced(next);
+      return next
+        ? `📴 *Offline Smart Brain: ON (100% Local Mode)*\n• All AI answers, math, translations, games, anti-delete, and natural language understanding now run locally with zero internet or API key required!`
+        : `🌐 *Hybrid Mode: ON*\n• Uses Gemini Cloud AI when available and automatically switches to the local Offline Smart Brain whenever offline.`;
+    }
+
+    if (cmd === 'clearchat' || cmd === 'clear' || cmd === 'cls' || cmd === 'wipechat') {
+      const hadGame = clearChatGameSession(chatId);
+      let clearedMsgCount = 0;
+      for (const [id, rec] of this.rawMessageById.entries()) {
+        if (rec.key?.remoteJid === chatId) {
+          this.rawMessageById.delete(id);
+        }
+      }
+      for (const [id, rec] of this.recentMessages.entries()) {
+        if (rec.chatId === chatId) {
+          this.recentMessages.delete(id);
+          clearedMsgCount += 1;
+        }
+      }
+      for (const [id, rec] of this.recentMediaMessages.entries()) {
+        if (rec.chatId === chatId) {
+          this.recentMediaMessages.delete(id);
+          clearedMsgCount += 1;
+        }
+      }
+      const beforeDelTexts = this.deletedTexts.length;
+      const beforeDelMedia = this.deletedMediaRecords.length;
+      this.deletedTexts = this.deletedTexts.filter((d) => d.chatId !== chatId);
+      this.deletedMediaRecords = this.deletedMediaRecords.filter((m) => m.chatId !== chatId);
+      const clearedDeleted =
+        beforeDelTexts - this.deletedTexts.length + (beforeDelMedia - this.deletedMediaRecords.length);
+
+      this.emitState();
+      return `🧹 *Chat & Game Session Cleared!*
+• Active Game Reset: *${hadGame ? 'Yes (Ended cleanly)' : 'None active'}*
+• Chat Message Cache Cleared: *${clearedMsgCount} item(s)*
+• Chat Deleted Vault Cleared: *${clearedDeleted} item(s)*
+
+Ready for a fresh start! Try \`${p}games\`, \`${p}random\`, or ask anything.`;
     }
 
     if (cmd === 'list') {
@@ -1706,40 +1967,76 @@ export class WhatsAppBotManager {
     }
 
     // .vv & .antivv & .antivvoicenote & .antivvideo
-    if (cmd === 'vv' || cmd === 'viewonce') {
+    const tryExtractViewOnceNow = async (
+      notePrefix: string,
+      filterKind?: 'image' | 'video' | 'voicenote'
+    ): Promise<'sent' | 'failed_media' | 'none'> => {
+      if (!this.sock || this.connectionState !== 'connected') return 'none';
       const ctx = this.getQuotedContext(rawMsg);
-      if (this.sock && this.connectionState === 'connected') {
-        if (ctx?.quotedMessage) {
-          const quotedFake = {
-            key: {
-              remoteJid: chatId,
-              id: ctx.stanzaId || `${Date.now()}`,
-              fromMe: false,
-              participant: ctx.participant,
-            },
-            message: ctx.quotedMessage,
-          } as WAMessage;
-          const ok = await this.unwrapViewOnce(quotedFake, chatId, '🔓 *View-Once Unlocked*', {
+      let attempted = false;
+
+      if (ctx?.stanzaId) {
+        const orig = this.rawMessageById.get(ctx.stanzaId);
+        if (orig) {
+          attempted = true;
+          const ok = await this.unwrapViewOnce(orig, chatId, notePrefix, {
             allowDirectMediaFallback: true,
+            filterKind,
           });
-          if (ok) return null;
+          if (ok) return 'sent';
         }
-        const cachedVo = this.lastViewOnceByChat.get(chatId) || this.lastViewOnceGlobal;
-        if (cachedVo) {
-          const ok = await this.unwrapViewOnce(cachedVo, chatId, '🔓 *Latest View-Once Unlocked*', {
-            allowDirectMediaFallback: true,
-          });
-          if (ok) return null;
-        }
-        const vaultItem = this.viewOnceVault.find((v) => v.chatId === chatId) || this.viewOnceVault[0];
-        if (vaultItem) {
-          const ok = await this.sendVaultItemToChat(vaultItem, chatId, '🔓 *View-Once Vault Restored*');
-          if (ok) return null;
-        }
+      }
+
+      if (ctx?.quotedMessage) {
+        attempted = true;
+        const quotedFake = {
+          key: {
+            remoteJid: chatId,
+            id: ctx.stanzaId || `${Date.now()}`,
+            fromMe: false,
+            participant: ctx.participant,
+          },
+          message: ctx.quotedMessage,
+        } as WAMessage;
+        const ok = await this.unwrapViewOnce(quotedFake, chatId, notePrefix, {
+          allowDirectMediaFallback: true,
+          filterKind,
+        });
+        if (ok) return 'sent';
+      }
+
+      const cachedVo = this.lastViewOnceByChat.get(chatId) || this.lastViewOnceGlobal;
+      if (cachedVo) {
+        attempted = true;
+        const ok = await this.unwrapViewOnce(cachedVo, chatId, notePrefix, {
+          allowDirectMediaFallback: true,
+          filterKind,
+        });
+        if (ok) return 'sent';
+      }
+
+      const vaultItem = filterKind
+        ? this.viewOnceVault.find((v) => v.chatId === chatId && v.kind === filterKind) ||
+          this.viewOnceVault.find((v) => v.kind === filterKind)
+        : this.viewOnceVault.find((v) => v.chatId === chatId) || this.viewOnceVault[0];
+
+      if (vaultItem) {
+        const ok = await this.sendVaultItemToChat(vaultItem, chatId, notePrefix);
+        if (ok) return 'sent';
+      }
+
+      return attempted ? 'failed_media' : 'none';
+    };
+
+    if (cmd === 'vv' || cmd === 'viewonce') {
+      const outcome = await tryExtractViewOnceNow('🔓 *View-Once Unlocked*');
+      if (outcome === 'sent') return null;
+      if (outcome === 'failed_media') {
+        return `🔓 *View-Once Extractor (.vv)*\nCould not decrypt that older View-Once media (${this.lastViewOnceError || 'WhatsApp stripped encryption keys from the quoted preview before the bot saw the original message'}).\n_Ask the sender to send a fresh View-Once photo, video, or voice note — Anti-VV will unlock and save it automatically!_`;
       }
       return `🔓 *View-Once Extractor (.vv)*\n${
         this.connectionState === 'connected'
-          ? `No cached View-Once found yet. Reply directly to any View-Once photo, video, or voice note with \`${p}vv\` (or \`${p}antivv\`) to unwrap & save it immediately.`
+          ? `No View-Once received yet in this session. As soon as any View-Once photo, video, or voice note arrives, Anti-VV unlocks it automatically (or reply with \`${p}vv\` / \`${p}antivv\`).`
           : `Auto-capture is *${this.isPluginOn('antivv') ? 'ON' : 'OFF'}* (Photos + Videos + Voice Notes). Connect WhatsApp in the *Connect* tab to unwrap live View-Once media.`
       }\n_(Unlocked this session: *${this.savedViewOnceCount}* · Vault: *${this.viewOnceVault.length}*)_`;
     }
@@ -1758,38 +2055,9 @@ export class WhatsAppBotManager {
       this.antivvVideo = true;
       this.emitState();
 
-      // If replying to a View-Once message (or a recent one is waiting in chat), unwrap immediately!
-      const ctx = this.getQuotedContext(rawMsg);
-      if (this.sock && this.connectionState === 'connected') {
-        if (ctx?.quotedMessage) {
-          const quotedFake = {
-            key: {
-              remoteJid: chatId,
-              id: ctx.stanzaId || `${Date.now()}`,
-              fromMe: false,
-              participant: ctx.participant,
-            },
-            message: ctx.quotedMessage,
-          } as WAMessage;
-          const ok = await this.unwrapViewOnce(quotedFake, chatId, '🔓 *Anti-VV Unlocked*', {
-            allowDirectMediaFallback: true,
-          });
-          if (ok) return null;
-        }
-        if (!argLow) {
-          const cachedVo = this.lastViewOnceByChat.get(chatId) || this.lastViewOnceGlobal;
-          if (cachedVo) {
-            const ok = await this.unwrapViewOnce(cachedVo, chatId, '🔓 *Anti-VV Unlocked*', {
-              allowDirectMediaFallback: true,
-            });
-            if (ok) return null;
-          }
-          const vaultItem = this.viewOnceVault.find((v) => v.chatId === chatId) || this.viewOnceVault[0];
-          if (vaultItem) {
-            const ok = await this.sendVaultItemToChat(vaultItem, chatId, '🔓 *Anti-VV Vault Restored*');
-            if (ok) return null;
-          }
-        }
+      if (!argLow) {
+        const outcome = await tryExtractViewOnceNow('🔓 *Anti-VV Unlocked*');
+        if (outcome === 'sent') return null;
       }
 
       return `🔓 *Anti-ViewOnce (.antivv)* is *ACTIVE & Auto-Synced!*\n• Photos, Videos & Voice Notes are captured automatically.\n• Unlocked this session: *${this.savedViewOnceCount}* · Vault: *${this.viewOnceVault.length}*\n• Reply to any View-Once media with \`${p}antivv\` or \`${p}vv\` to extract instantly (use \`${p}antivv off\` to pause).`;
@@ -1806,24 +2074,9 @@ export class WhatsAppBotManager {
       this.togglePlugin('antivv', true);
       this.emitState();
 
-      const ctx = this.getQuotedContext(rawMsg);
-      if (this.sock && this.connectionState === 'connected') {
-        if (ctx?.quotedMessage) {
-          const quotedFake = {
-            key: { remoteJid: chatId, id: ctx.stanzaId || `${Date.now()}`, fromMe: false, participant: ctx.participant },
-            message: ctx.quotedMessage,
-          } as WAMessage;
-          const ok = await this.unwrapViewOnce(quotedFake, chatId, '🎙️ *View-Once Voice Note*', {
-            allowDirectMediaFallback: true,
-            filterKind: 'voicenote',
-          });
-          if (ok) return null;
-        }
-        const voiceItem = this.viewOnceVault.find((v) => v.kind === 'voicenote');
-        if (voiceItem) {
-          const ok = await this.sendVaultItemToChat(voiceItem, chatId, '🎙️ *View-Once Voice Note*');
-          if (ok) return null;
-        }
+      if (!argLow) {
+        const outcome = await tryExtractViewOnceNow('🎙️ *View-Once Voice Note*', 'voicenote');
+        if (outcome === 'sent') return null;
       }
       const voiceCount = this.viewOnceVault.filter((v) => v.kind === 'voicenote').length;
       return `🎙️ *Anti-ViewOnce Voice Note (.antivvoicenote)* is *ACTIVE & Auto-Synced!*\n• Incoming View-Once voice notes are automatically unlocked and saved.\n• Voice notes in vault: *${voiceCount}* (turn off with \`${p}antivvoicenote off\`).`;
@@ -1840,24 +2093,9 @@ export class WhatsAppBotManager {
       this.togglePlugin('antivv', true);
       this.emitState();
 
-      const ctx = this.getQuotedContext(rawMsg);
-      if (this.sock && this.connectionState === 'connected') {
-        if (ctx?.quotedMessage) {
-          const quotedFake = {
-            key: { remoteJid: chatId, id: ctx.stanzaId || `${Date.now()}`, fromMe: false, participant: ctx.participant },
-            message: ctx.quotedMessage,
-          } as WAMessage;
-          const ok = await this.unwrapViewOnce(quotedFake, chatId, '🎬 *View-Once Video*', {
-            allowDirectMediaFallback: true,
-            filterKind: 'video',
-          });
-          if (ok) return null;
-        }
-        const videoItem = this.viewOnceVault.find((v) => v.kind === 'video');
-        if (videoItem) {
-          const ok = await this.sendVaultItemToChat(videoItem, chatId, '🎬 *View-Once Video*');
-          if (ok) return null;
-        }
+      if (!argLow) {
+        const outcome = await tryExtractViewOnceNow('🎬 *View-Once Video*', 'video');
+        if (outcome === 'sent') return null;
       }
       const videoCount = this.viewOnceVault.filter((v) => v.kind === 'video').length;
       return `🎬 *Anti-ViewOnce Video (.antivvideo)* is *ACTIVE & Auto-Synced!*\n• Incoming View-Once videos & video notes are automatically unlocked and saved.\n• Videos in vault: *${videoCount}* (turn off with \`${p}antivvideo off\`).`;
@@ -2482,46 +2720,49 @@ export class WhatsAppBotManager {
       return extendedReply;
     }
 
-    // Universal Random Command Execution: any command works dynamically!
-    return this.executeDynamicCommand(cmd, args, senderName, p);
+    if (allowFuzzy) {
+      const closest = findClosestCommand(cmd);
+      if (closest && closest !== cmd) {
+        const retried = await this.processIncomingText(
+          chatId,
+          `${p}${closest}${args ? ` ${args}` : ''}`,
+          senderName,
+          senderId,
+          false,
+          rawMsg,
+          false
+        );
+        if (retried) return retried;
+      }
+    }
+
+    // Intelligent Random Command Execution: real Gemini + Offline Smart Brain!
+    return this.executeDynamicCommand(cmd, args, senderName);
   }
 
   private async executeDynamicCommand(
     cmd: string,
     args: string,
-    senderName: string,
-    prefix: string
+    senderName: string
   ): Promise<string> {
-    if (this.isPluginOn('gemini')) {
+    if (this.isPluginOn('gemini') && isGeminiConfigured()) {
       try {
-        const prompt = `A user named ${senderName} ran the WhatsApp bot command "${prefix}${cmd}"${
+        const prompt = `A user named ${senderName} ran the WhatsApp bot command "${cmd}"${
           args ? ` with arguments: "${args}"` : ''
-        }. Fulfill or execute this command directly in a crisp, helpful WhatsApp-formatted reply (use *bold* for headings and clean bullets). Do NOT say the command is unrecognized—treat "${cmd}" as a real instant command and produce its useful output right away.`;
+        }. Answer or fulfill this request intelligently in a crisp, helpful WhatsApp-formatted reply.`;
         const res = await askGemini(prompt, {
           systemInstruction: this.geminiSystemPrompt,
           timeoutMs: 9000,
         });
         return res.text;
       } catch {
-        // Fall through to deterministic instant utility fallback
+        // Fall through to 100% local smart offline brain
       }
     }
 
-    const cleanTopic = cmd.replace(/[_-]+/g, ' ').trim();
-    const related = ALL_CAPABILITIES.filter(
-      (c) =>
-        c.cmd.includes(cmd) ||
-        c.aliases.some((a) => a.includes(cmd)) ||
-        c.description.toLowerCase().includes(cleanTopic)
-    )
-      .slice(0, 4)
-      .map((c) => `• \`${prefix}${c.usage}\` — ${c.description}`)
-      .join('\n');
-
-    return `⚡ *${prefix}${cmd}* Auto-Synced & Executed${args ? ` for _"${args}"_` : ''}\n${
-      related
-        ? `\n*Related Built-In Commands:*\n${related}`
-        : `\n✅ Processed *${cleanTopic}* immediately for *${senderName}* at ${new Date().toUTCString()}.`
-    }`;
+    return smartOfflineAnswer(args || cmd, {
+      senderName,
+      cmdName: cmd,
+    });
   }
 }

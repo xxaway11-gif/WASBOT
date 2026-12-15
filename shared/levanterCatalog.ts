@@ -32,6 +32,8 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'mode', aliases: ['setmode'], category: 'Bot & Keep-Alive', usage: 'mode public|private', description: 'Switch bot between public chats and owner-only private mode.' },
   { cmd: 'uptime', aliases: ['up'], category: 'Bot & Keep-Alive', usage: 'uptime', description: 'Display exact server uptime since last deploy or wake.' },
   { cmd: 'keepalive', aliases: ['ka', 'awake'], category: 'Bot & Keep-Alive', usage: 'keepalive', description: 'Check Render anti-sleep heartbeat schedule and last ping status.' },
+  { cmd: 'offline', aliases: ['offlinemode'], category: 'Bot & Keep-Alive', usage: 'offline [on|off|status]', description: 'Toggle 100% local Offline Smart Brain mode (works with zero internet or API keys).' },
+  { cmd: 'autowork', aliases: ['autoreply'], category: 'Bot & Keep-Alive', usage: 'autowork [on|off|status]', description: 'Enable automatic AI replies, View-Once unlock & anti-delete in every chat without commands.' },
   { cmd: 'backup', aliases: ['session'], category: 'Bot & Keep-Alive', usage: 'backup', description: 'Show how to export portable WASBOT~ session credentials.' },
 
   // Levanter Group, Account & Privacy Control
@@ -88,7 +90,7 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
 
   // Utilities & Productivity (Levanter)
   { cmd: 'qr', aliases: ['q'], category: 'Utilities & Productivity', usage: 'qr <text|url>', description: 'Generate a scannable ASCII/link QR code instantly.' },
-  { cmd: 'trt', aliases: ['tr', 't', 'translate'], category: 'Utilities & Productivity', usage: 'trt <lang> <text>', description: 'Translate text into any language via Gemini.' },
+  { cmd: 'trt', aliases: ['tr', 't', 'translate'], category: 'Utilities & Productivity', usage: 'trt <lang> <text>', description: 'Translate text into any language (Online Gemini + Offline Phrasebook).' },
   { cmd: 'budget', aliases: ['expense', 'bal'], category: 'Utilities & Productivity', usage: 'budget add <amt> <note>|list', description: 'Track quick personal expenses and balances in chat.' },
   { cmd: 'todo', aliases: ['task'], category: 'Utilities & Productivity', usage: 'todo add <item>|list|done <#>', description: 'Manage a fast checklist right inside WhatsApp.' },
   { cmd: 'note', aliases: ['notes'], category: 'Utilities & Productivity', usage: 'note save <title> <text>|list', description: 'Save and recall quick text snippets in chat.' },
@@ -104,19 +106,19 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'time', aliases: ['tz', 'utc'], category: 'Utilities & Productivity', usage: 'time [city]', description: 'Check current UTC and local ISO timestamps.' },
   { cmd: 'color', aliases: ['hexcolor'], category: 'Utilities & Productivity', usage: 'color', description: 'Generate a random curated hex + RGB palette swatch.' },
   { cmd: 'profile', aliases: ['me'], category: 'Utilities & Productivity', usage: 'profile', description: 'View your bot session profile and active stats.' },
-  { cmd: 'clear', aliases: ['cls'], category: 'Utilities & Productivity', usage: 'clear', description: 'Clear active chat game or temporary session state.' },
+  { cmd: 'clearchat', aliases: ['clear', 'cls', 'wipechat'], category: 'Utilities & Productivity', usage: 'clearchat', description: 'Clear active chat games and temporary message/deleted caches cleanly.' },
 
   // Quick Game & Unlimited Multiplayer Shortcuts
-  { cmd: 'start', aliases: ['s', 'play'], category: 'Games & Arcade', usage: 'start <name|slug|#> [easy|mid|hard] [mp] [skip]', description: 'Open pre-game setup (or add skip/mp/level) for any of 108 interactive games.' },
+  { cmd: 'start', aliases: ['s', 'play'], category: 'Games & Arcade', usage: 'start <name|slug|#> [easy|mid|hard] [mp] [skip]', description: 'Open pre-game setup (or add skip/mp/level) for all 127 interactive games.' },
   { cmd: 'mp', aliases: ['multi', 'lobby'], category: 'Games & Arcade', usage: 'mp <name|slug|#> [easy|mid|hard] [skip]', description: 'Start an unlimited-player multiplayer setup or 40s .enter lobby.' },
-  { cmd: 'random', aliases: ['randomgame', 'randgame'], category: 'Games & Arcade', usage: 'random [easy|mid|hard] [mp] [skip]', description: 'Pick a random game from all 108 games and open setup or play immediately.' },
+  { cmd: 'random', aliases: ['randomgame', 'randgame'], category: 'Games & Arcade', usage: 'random [easy|mid|hard] [mp] [skip]', description: 'Pick a random game from all 127 games and open setup or play immediately.' },
   { cmd: 'autogen', aliases: ['autogame', 'generate', 'creategame'], category: 'Games & Arcade', usage: 'autogen [easy|mid|hard] [engine] [mp] [skip]', description: 'Auto-generate a brand-new custom game configuration with instant setup or play.' },
   { cmd: 'setup', aliases: ['gamecfg'], category: 'Games & Arcade', usage: 'setup [easy|mid|hard|solo|mp|grid N]', description: 'Re-open or adjust pre-game setup (level, multi-user roster, or board size).' },
   { cmd: 'skip', aliases: ['now'], category: 'Games & Arcade', usage: 'skip', description: 'Skip the pre-game setup screen and launch the game immediately.' },
   { cmd: 'enter', aliases: ['join'], category: 'Games & Arcade', usage: 'enter', description: 'Join an open multiplayer lobby during the 40-second countdown.' },
   { cmd: 'go', aliases: ['begin'], category: 'Games & Arcade', usage: 'go', description: 'Start an open multiplayer lobby immediately without waiting for the timer.' },
   { cmd: 'players', aliases: ['scores', 'lb'], category: 'Games & Arcade', usage: 'players', description: 'Show all players and live scores in the active multiplayer game.' },
-  { cmd: 'games', aliases: ['glist', 'arcade'], category: 'Games & Arcade', usage: 'games [easy|mid|hard|search]', description: 'Display the big & bold WhatsApp Games Tab menu with Easy/Mid/Hard badges.' },
+  { cmd: 'games', aliases: ['allgames', 'glist', 'arcade'], category: 'Games & Arcade', usage: 'games [easy|mid|hard|search]', description: 'List ALL 127 interactive games in the Big & Bold WhatsApp Games Tab.' },
   { cmd: 'stop', aliases: ['x', 'quit', 'end'], category: 'Games & Arcade', usage: 'stop', description: 'Stop the currently running game or multiplayer lobby in this chat.' },
   { cmd: 'move', aliases: ['mv'], category: 'Games & Arcade', usage: 'move <input>', description: 'Submit a move or multi-step Snake move (e.g. up×3, down×2, right×4).' },
   { cmd: 'wcg', aliases: ['wordchain'], category: 'Games & Arcade', usage: 'wcg [word] [mp]', description: 'Play Word Chain Game solo or unlimited multiplayer.' },

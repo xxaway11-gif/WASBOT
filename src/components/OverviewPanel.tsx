@@ -28,6 +28,12 @@ interface OverviewPanelProps {
 }
 
 const SUGGESTED_COMMANDS = [
+  'games',
+  'random',
+  'autogen',
+  'mp snake',
+  'clearchat',
+  'offline on',
   'antivv',
   'antivvoicenote',
   'antivvideo',
@@ -46,7 +52,6 @@ const SUGGESTED_COMMANDS = [
   'restoredelettext',
   'alive',
   'menu',
-  'mp snake',
   'enter',
 ];
 
