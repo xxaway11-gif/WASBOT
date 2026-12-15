@@ -88,7 +88,7 @@ export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({ prefix }) =>
               WASBOT.io Game Arcade
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-xl">
-              Every title launches an interactive engine right here or directly inside WhatsApp chats via <code className="font-mono text-emerald-300">{prefix}play &lt;slug&gt;</code>.
+              Every title launches an interactive engine right here or directly inside WhatsApp chats via <code className="font-mono text-emerald-300">{prefix}start &lt;slug&gt;</code>.
             </p>
           </div>
           <button
@@ -174,7 +174,7 @@ export const GamesArcadePanel: React.FC<GamesArcadePanelProps> = ({ prefix }) =>
 
                 <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
                   <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                    {best > 0 ? `Best: ${best}` : `${prefix}play ${game.slug}`}
+                    {best > 0 ? `Best: ${best}` : `${prefix}start ${game.slug}`}
                   </span>
                   <button
                     type="button"

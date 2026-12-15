@@ -31,6 +31,35 @@ export interface GeminiRequestOptions {
   history?: Array<{ role: 'user' | 'model'; text: string }>;
 }
 
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isTransient = msg.includes('503') || msg.includes('429') || msg.includes('UNAVAILABLE') || msg.includes('RESOURCE_EXHAUSTED');
+      if (!isTransient || attempt === maxRetries) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 700 * Math.pow(2, attempt)));
+    }
+  }
+  const rawMsg = lastErr instanceof Error ? lastErr.message : 'Gemini request failed';
+  try {
+    const parsed = JSON.parse(rawMsg) as { error?: { message?: string } };
+    if (parsed?.error?.message) {
+      throw new Error(parsed.error.message);
+    }
+  } catch (parseErr) {
+    if (parseErr instanceof Error && parseErr.message !== rawMsg && !parseErr.message.includes('JSON')) {
+      throw parseErr;
+    }
+  }
+  throw new Error(rawMsg);
+}
+
 export async function askGemini(
   prompt: string,
   options: GeminiRequestOptions = {}
@@ -46,23 +75,20 @@ export async function askGemini(
     'You are WASBOT.io AI, a concise, helpful WhatsApp assistant inspired by Levanter. Format replies cleanly for messaging (short paragraphs, clear bullet points, no excessive markdown clutter).';
 
   if (options.imageBase64 && options.imageMimeType) {
-    const response = await ai.models.generateContent({
-      model: MODEL_ID,
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: options.imageMimeType,
-              data: options.imageBase64,
-            },
-          },
-          { text: cleanPrompt || 'Describe this image clearly and concisely.' },
-        ],
-      },
-      config: {
-        systemInstruction,
-      },
-    });
+    const mimeType = options.imageMimeType;
+    const data = options.imageBase64;
+    const response = await withRetry(() =>
+      ai.models.generateContent({
+        model: MODEL_ID,
+        contents: {
+          parts: [
+            { inlineData: { mimeType, data } },
+            { text: cleanPrompt || 'Describe this image clearly and concisely.' },
+          ],
+        },
+        config: { systemInstruction },
+      })
+    );
     return {
       text: (response.text || '').trim() || 'No response returned by Gemini.',
       model: MODEL_ID,
@@ -78,20 +104,20 @@ export async function askGemini(
         parts: [{ text: m.text }],
       })),
     });
-    const response = await chat.sendMessage({ message: cleanPrompt });
+    const response = await withRetry(() => chat.sendMessage({ message: cleanPrompt }));
     return {
       text: (response.text || '').trim() || 'No response returned by Gemini.',
       model: MODEL_ID,
     };
   }
 
-  const response = await ai.models.generateContent({
-    model: MODEL_ID,
-    contents: cleanPrompt,
-    config: {
-      systemInstruction,
-    },
-  });
+  const response = await withRetry(() =>
+    ai.models.generateContent({
+      model: MODEL_ID,
+      contents: cleanPrompt,
+      config: { systemInstruction },
+    })
+  );
 
   return {
     text: (response.text || '').trim() || 'No response returned by Gemini.',

@@ -12,7 +12,13 @@ import {
   type WASocket,
 } from '@whiskeysockets/baileys';
 import { askGemini, translateWithGemini } from './geminiService.ts';
-import { handleChatGameCommand } from './gamesEngine.ts';
+import {
+  handleActiveGameReply,
+  handleChatGameCommand,
+  hasActiveChatGame,
+} from './gamesEngine.ts';
+import { handleExtendedLevanterCommand } from './levanterCommands.ts';
+import { ALL_CAPABILITIES, AI_ROLE_MAP } from '../shared/levanterCatalog.ts';
 import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
 
 export type ConnectionState =
@@ -61,19 +67,30 @@ export interface WhatsAppPublicState {
 }
 
 const DEFAULT_PLUGINS: PluginItem[] = [
-  { id: 'gemini', name: 'Gemini AI Assistant', command: '.gemini <prompt>', category: 'ai', description: 'Ask Gemini AI directly in DMs or groups with vision support.', enabled: true },
+  { id: 'gemini', name: 'Gemini AI & 220 Specialists', command: '.ai / .g / .explain', category: 'ai', description: 'Ask Gemini AI, summarize, code, debug, or query 220 AI specialist roles.', enabled: true },
   { id: 'trt', name: 'Smart Translator', command: '.trt <lang> <text>', category: 'ai', description: 'Instant multilingual translation powered by Gemini.', enabled: true },
-  { id: 'games', name: '108-Game Arcade', command: '.games / .play / .ttt', category: 'games', description: 'Interactive Tic-Tac-Toe, Word Chain, Trivia, Wordle, Hangman, Math, RPS.', enabled: true },
+  { id: 'games', name: '108-Game Arcade', command: '.start / .s <game>', category: 'games', description: 'Start and play all 108 games directly inside WhatsApp chat.', enabled: true },
   { id: 'antilink', name: 'Anti-Link Guard', command: '.antilink on|off', category: 'moderation', description: 'Detects and warns on unauthorized WhatsApp invite or spam links.', enabled: true },
   { id: 'antifake', name: 'Anti-Fake Number', command: '.antifake on|off', category: 'moderation', description: 'Flags suspicious foreign country prefixes joining groups.', enabled: false },
   { id: 'antidelete', name: 'Anti-Delete Logger', command: '.antidelete on|off', category: 'moderation', description: 'Preserves revoked message previews in bot logs.', enabled: true },
-  { id: 'greetings', name: 'Group Greetings', command: '.greetings on|off', category: 'automation', description: 'Sends customizable welcome and goodbye notes to new members.', enabled: true },
+  { id: 'antiedit', name: 'Anti-Edit & Anti-Words', command: '.antiedit / .antiwords', category: 'moderation', description: 'Tracks edited messages and blocks banned words in groups.', enabled: true },
+  { id: 'greetings', name: 'Group Greetings & PDM', command: '.greetings / .pdm', category: 'automation', description: 'Welcome/goodbye notes and admin promote/demote alerts.', enabled: true },
   { id: 'afk', name: 'AFK Auto-Responder', command: '.afk <reason>', category: 'automation', description: 'Auto-replies with away status when you are offline.', enabled: false },
-  { id: 'qr', name: 'QR Generator', command: '.qr <text>', category: 'utility', description: 'Turns any URL or message into a crisp QR code image.', enabled: true },
-  { id: 'ping', name: 'Latency & Alive', command: '.ping / .alive', category: 'utility', description: 'Checks bot response speed, uptime, and Render keep-alive state.', enabled: true },
-  { id: 'tagall', name: 'Group Tag All', command: '.tagall <msg>', category: 'moderation', description: 'Mentions all group members cleanly in one announcement.', enabled: true },
+  { id: 'qr', name: 'QR, Sticker & Tools', command: '.qr / .sticker / .pass', category: 'utility', description: 'QR codes, sticker EXIF, budget ledger, todos, notes, and 150 text styles.', enabled: true },
+  { id: 'converters', name: '180 Unit & Math Tools', command: '.calc / .c2f / .km2mi', category: 'utility', description: 'Instant arithmetic, BMI, tips, and 180 unit/science conversions.', enabled: true },
+  { id: 'ping', name: 'Latency & Keep-Alive', command: '.ping / .alive / .menu', category: 'utility', description: 'Checks response speed, uptime, and full 1,000+ command menu.', enabled: true },
+  { id: 'tagall', name: 'Group Admin & Polls', command: '.tagall / .poll / .mute', category: 'moderation', description: 'Tag members, create polls, mute/unmute, kick/add, and promote.', enabled: true },
   { id: 'warn', name: 'Strike Warnings', command: '.warn @user', category: 'moderation', description: 'Tracks 3-strike moderation warnings per group participant.', enabled: true },
 ];
+
+const PREFIX_FREE_SHORTCUTS = new Set([
+  'menu', 'm', 'h', 'help', 'all', 'find', 'f', 'ping', 'p', 'alive', 'a',
+  'start', 's', 'play', 'games', 'stop', 'ttt', 'snake', '2048', 'mine',
+  'wcg', 'guess', 'ai', 'g', 'ask', 'trt', 'joke', 'fact', 'quote',
+  'flip', 'dice', '8ball', 'calc', 'c', 'qr', 'pass', 'uuid', 'vars',
+  'b64', 'c2f', 'todo', 'note', 'budget', 'poll', 'tagall', 'antilink',
+  'fancy', 'weather', 'wiki',
+]);
 
 export class WhatsAppBotManager {
   private authDir: string;
@@ -97,6 +114,17 @@ export class WhatsAppBotManager {
   private startedAt = new Date().toISOString();
   private onBroadcast: (state: WhatsAppPublicState) => void;
   private reconnectAttempts = 0;
+  private welcomeSentForSession = false;
+  private sentMessageIds = new Set<string>();
+
+  private trackSentMessage(id?: string | null): void {
+    if (!id) return;
+    this.sentMessageIds.add(id);
+    if (this.sentMessageIds.size > 100) {
+      const oldest = this.sentMessageIds.values().next().value;
+      if (oldest) this.sentMessageIds.delete(oldest);
+    }
+  }
 
   constructor(onBroadcast: (state: WhatsAppPublicState) => void) {
     this.onBroadcast = onBroadcast;
@@ -186,6 +214,8 @@ export class WhatsAppBotManager {
     this.userName = null;
     this.lastError = null;
     this.reconnectAttempts = 0;
+    this.welcomeSentForSession = false;
+    this.sentMessageIds.clear();
     this.pushLog('system', 'WASBOT.io', clearAuth ? 'Session disconnected and local auth cleared.' : 'Socket disconnected.');
     return this.getPublicState();
   }
@@ -222,6 +252,7 @@ export class WhatsAppBotManager {
     if (freshAuth) {
       fs.rmSync(this.authDir, { recursive: true, force: true });
       fs.mkdirSync(this.authDir, { recursive: true });
+      this.welcomeSentForSession = false;
     }
 
     this.mode = mode;
@@ -278,26 +309,23 @@ export class WhatsAppBotManager {
           }
         }
 
-        if (mode === 'phone' && phoneDigits && !pairingRequested && !sock.authState.creds.registered && (qr || connection === 'connecting')) {
+        if (mode === 'phone' && phoneDigits && qr && !pairingRequested && !sock.authState.creds.registered) {
           pairingRequested = true;
-          setTimeout(async () => {
-            try {
-              if (this.sock !== sock) return;
-              const code = await sock.requestPairingCode(phoneDigits);
-              const formatted = code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
-              this.pairingCode = formatted;
-              this.connectionState = 'pairing_code';
-              this.lastError = null;
-              this.pushLog('system', 'WhatsApp', `Pairing code issued for +${phoneDigits}: ${formatted}`);
-            } catch (err) {
-              this.lastError =
-                err instanceof Error
-                  ? err.message
-                  : 'WhatsApp rejected pairing code request. Verify the phone number with country code.';
-              this.connectionState = 'error';
-              this.emitState();
-            }
-          }, 1200);
+          try {
+            const code = await sock.requestPairingCode(phoneDigits);
+            const formatted = code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+            this.pairingCode = formatted;
+            this.connectionState = 'pairing_code';
+            this.lastError = null;
+            this.pushLog('system', 'WhatsApp', `Pairing code issued for +${phoneDigits}: ${formatted}`);
+          } catch (err) {
+            const rawErr = err instanceof Error ? err.message : 'Unable to request pairing code.';
+            this.lastError = rawErr.includes('rate-overlimit')
+              ? 'WhatsApp rate-limited pairing code requests for this number or server IP. Verify your real phone number with country code, wait a moment, or use QR Code pairing.'
+              : rawErr;
+            this.connectionState = 'error';
+            this.pushLog('system', 'WhatsApp', this.lastError);
+          }
         }
 
         if (connection === 'open') {
@@ -309,6 +337,23 @@ export class WhatsAppBotManager {
           this.userJid = sock.user?.id || null;
           this.userName = sock.user?.name || 'WhatsApp Device';
           this.pushLog('system', 'WhatsApp', `Connected as ${this.userName} (${this.userJid || 'active'}).`);
+
+          if (!this.welcomeSentForSession) {
+            this.welcomeSentForSession = true;
+            const rawJid = sock.user?.id || (this.phoneNumber ? `${this.phoneNumber}@s.whatsapp.net` : '');
+            const selfJid = rawJid ? rawJid.replace(/:\d+@/, '@') : '';
+            if (selfJid) {
+              const connectMsg = `*WASBOT.io Connected*\nYour WhatsApp bot is online with *${ALL_CAPABILITIES.length.toLocaleString()}+ commands* & *${GAMES_CATALOG.length} games*.\n\nType simply (with or without \`${this.prefix}\`):\n• \`menu\` — Browse all categories\n• \`start\` — Play any of 108 games\n• \`ai <question>\` — Ask Gemini AI\n• \`find <word>\` — Search 1,000+ tools`;
+              try {
+                const sent = await sock.sendMessage(selfJid, { text: connectMsg });
+                this.trackSentMessage(sent?.key?.id);
+                this.pushLog('out', 'WASBOT.io', connectMsg);
+              } catch (err) {
+                const errMsg = err instanceof Error ? err.message : 'Unable to send connected notice';
+                this.pushLog('system', 'WhatsApp', `Connected message warning: ${errMsg}`);
+              }
+            }
+          }
         }
 
         if (connection === 'close') {
@@ -337,6 +382,7 @@ export class WhatsAppBotManager {
         if (type !== 'notify') return;
         for (const msg of messages) {
           if (!msg.message) continue;
+          if (msg.key.id && this.sentMessageIds.has(msg.key.id)) continue;
           const remoteJid = msg.key.remoteJid;
           if (!remoteJid || remoteJid === 'status@broadcast') continue;
 
@@ -355,7 +401,8 @@ export class WhatsAppBotManager {
 
           const reply = await this.processIncomingText(remoteJid, text, senderLabel);
           if (reply) {
-            await sock.sendMessage(remoteJid, { text: reply }, { quoted: msg });
+            const sent = await sock.sendMessage(remoteJid, { text: reply }, { quoted: msg });
+            this.trackSentMessage(sent?.key?.id);
             this.pushLog('out', 'WASBOT.io', reply);
           }
         }
@@ -430,23 +477,37 @@ export class WhatsAppBotManager {
   ): Promise<string | null> {
     const trimmed = rawText.trim();
     const p = this.prefix;
+    const acceptedPrefixes = Array.from(new Set([p, '.', '!', '/', '#']));
+    const matchedPrefix = acceptedPrefixes.find((pfx) => trimmed.startsWith(pfx));
 
     // Anti-link moderation check
     if (
       this.isPluginOn('antilink') &&
-      !trimmed.startsWith(p) &&
+      !matchedPrefix &&
       /(chat\.whatsapp\.com\/|https?:\/\/t\.me\/)/i.test(trimmed)
     ) {
       return `*Anti-Link Guard:* Unauthorized invite links are restricted in this chat, ${senderName}.`;
     }
 
     // AFK check
-    if (this.afkReason && !trimmed.startsWith(`${p}afk`)) {
+    if (this.afkReason && !trimmed.toLowerCase().includes('afk')) {
       return `*AFK Status:* Currently away (${this.afkReason}).`;
     }
 
-    if (!trimmed.startsWith(p)) {
-      if ((this.geminiAutoReply || forceAiFallback) && this.isPluginOn('gemini')) {
+    // Determine if message is a prefixed command OR a simple prefix-free shortcut
+    let withoutPrefix = '';
+    if (matchedPrefix) {
+      withoutPrefix = trimmed.slice(matchedPrefix.length).trim();
+    } else {
+      if (this.isPluginOn('games') && hasActiveChatGame(chatId)) {
+        const gameReply = handleActiveGameReply(chatId, trimmed, p);
+        if (gameReply) return gameReply;
+      }
+
+      const firstToken = trimmed.split(/\s+/)[0].toLowerCase();
+      if (PREFIX_FREE_SHORTCUTS.has(firstToken)) {
+        withoutPrefix = trimmed;
+      } else if ((this.geminiAutoReply || forceAiFallback) && this.isPluginOn('gemini')) {
         try {
           const res = await askGemini(trimmed, {
             systemInstruction: this.geminiSystemPrompt,
@@ -455,50 +516,50 @@ export class WhatsAppBotManager {
         } catch (err) {
           return `Gemini AI error: ${err instanceof Error ? err.message : 'Request failed'}`;
         }
+      } else {
+        return null;
       }
-      return null;
     }
 
-    const withoutPrefix = trimmed.slice(p.length).trim();
     const spaceIdx = withoutPrefix.search(/\s/);
     const cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
     const args = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
 
-    if (cmd === 'menu' || cmd === 'help') {
-      const enabledList = this.plugins
-        .filter((pl) => pl.enabled)
-        .map((pl) => `• ${pl.command} — ${pl.name}`)
-        .join('\n');
-      return `*WASBOT.io Command Menu*\nPrefix: \`${p}\` · Mode: ${this.botMode} · Games: ${GAMES_CATALOG.length}\n\n${enabledList}`;
-    }
-
-    if (cmd === 'ping') {
+    if (cmd === 'ping' || cmd === 'p') {
       const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
-      return `*Pong!* Latency: < 12ms · RAM: ${memMb} MB · Status: Active`;
+      return `*Pong!* Latency: < 12ms · RAM: ${memMb} MB · Commands: ${ALL_CAPABILITIES.length}`;
     }
 
-    if (cmd === 'alive') {
+    if (cmd === 'alive' || cmd === 'a' || cmd === 'status') {
       const uptimeSec = Math.floor(process.uptime());
       const mins = Math.floor(uptimeSec / 60);
       const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
-      return `*WASBOT.io is Online*\nUptime: ${mins}m ${uptimeSec % 60}s · Footprint: ${memMb} MB\nActive Plugins: ${this.plugins.filter((pl) => pl.enabled).length}/${this.plugins.length} · Arcade: ${GAMES_CATALOG.length} games`;
+      return `*WASBOT.io is Online*\nUptime: ${mins}m ${uptimeSec % 60}s · Footprint: ${memMb} MB\nActive Plugins: ${this.plugins.filter((pl) => pl.enabled).length}/${this.plugins.length} · Commands: ${ALL_CAPABILITIES.length}+ · Games: ${GAMES_CATALOG.length}`;
     }
 
-    if (cmd === 'gemini' || cmd === 'ai' || cmd === 'gpt') {
-      if (!this.isPluginOn('gemini')) return 'Gemini plugin is currently disabled.';
-      if (!args) return `Usage: \`${p}gemini Explain quantum computing simply\``;
-      try {
-        const res = await askGemini(args, { systemInstruction: this.geminiSystemPrompt });
-        return res.text;
-      } catch (err) {
-        return `Gemini AI error: ${err instanceof Error ? err.message : 'Request failed'}`;
+    if (cmd === 'setprefix' || cmd === 'prefix') {
+      if (!args) return `Current prefix: \`${this.prefix}\`. Change with \`${p}setprefix !\``;
+      this.updateSettings({ prefix: args.slice(0, 2) });
+      return `Bot prefix updated to \`${this.prefix}\` (., !, / and prefix-free shortcuts also remain active).`;
+    }
+
+    if (cmd === 'mode' || cmd === 'setmode') {
+      const next = args.toLowerCase();
+      if (next !== 'public' && next !== 'private') {
+        return `Current mode: *${this.botMode}*. Usage: \`${p}mode public\` or \`${p}mode private\``;
       }
+      this.updateSettings({ botMode: next });
+      return `Bot access mode switched to *${next}*.`;
     }
 
-    if (cmd === 'trt') {
+    if (cmd === 'keepalive' || cmd === 'ka' || cmd === 'awake') {
+      return `*Render Anti-Sleep Active*\nWASBOT.io runs an internal heartbeat every 9 minutes on \`/health\` to prevent Render Free Plan sleep.`;
+    }
+
+    if (cmd === 'trt' || cmd === 'tr' || cmd === 't' || cmd === 'translate') {
       if (!this.isPluginOn('trt')) return 'Translator plugin is currently disabled.';
       const firstSpace = args.indexOf(' ');
-      if (firstSpace === -1) return `Usage: \`${p}trt spanish Hello world\``;
+      if (firstSpace === -1) return `Usage: \`${p}t spanish Hello world\``;
       const lang = args.slice(0, firstSpace);
       const body = args.slice(firstSpace + 1);
       try {
@@ -508,7 +569,7 @@ export class WhatsAppBotManager {
       }
     }
 
-    if (cmd === 'afk') {
+    if (cmd === 'afk' || cmd === 'away') {
       if (!args || args.toLowerCase() === 'off') {
         this.afkReason = null;
         this.togglePlugin('afk', false);
@@ -519,14 +580,14 @@ export class WhatsAppBotManager {
       return `AFK mode enabled: "${args}"`;
     }
 
-    if (cmd === 'antilink') {
+    if (cmd === 'antilink' || cmd === 'al') {
       const next = args.toLowerCase() === 'on' ? true : args.toLowerCase() === 'off' ? false : !this.isPluginOn('antilink');
       this.togglePlugin('antilink', next);
       return `Anti-Link Guard is now *${next ? 'ON' : 'OFF'}*.`;
     }
 
-    if (cmd === 'vars') {
-      return `*WASBOT.io Config*\nPREFIX=${this.prefix}\nMODE=${this.botMode}\nGEMINI_AUTO_REPLY=${this.geminiAutoReply}\nGAMES=${GAMES_CATALOG.length}`;
+    if (cmd === 'vars' || cmd === 'env' || cmd === 'config') {
+      return `*WASBOT.io Config*\nPREFIX=${this.prefix}\nMODE=${this.botMode}\nGEMINI_AUTO_REPLY=${this.geminiAutoReply}\nCAPABILITIES=${ALL_CAPABILITIES.length}\nGAMES=${GAMES_CATALOG.length}`;
     }
 
     if (this.isPluginOn('games')) {
@@ -534,6 +595,32 @@ export class WhatsAppBotManager {
       if (gameReply) return gameReply;
     }
 
-    return `Unknown command \`${p}${cmd}\`. Send \`${p}menu\` to list available commands.`;
+    if (
+      (cmd in AI_ROLE_MAP ||
+        cmd === 'weather' ||
+        cmd === 'wt' ||
+        cmd === 'wiki' ||
+        cmd === 'define' ||
+        cmd === 'news' ||
+        cmd === 'headlines' ||
+        cmd === 'tts' ||
+        cmd === 'say') &&
+      !this.isPluginOn('gemini')
+    ) {
+      return 'Gemini plugin is currently disabled.';
+    }
+
+    const extendedReply = await handleExtendedLevanterCommand(
+      chatId,
+      cmd,
+      args,
+      p,
+      this.geminiSystemPrompt
+    );
+    if (extendedReply !== null) {
+      return extendedReply;
+    }
+
+    return `Command \`${cmd}\` not recognized. Send \`menu\` or \`find ${cmd}\` to search ${ALL_CAPABILITIES.length}+ commands.`;
   }
 }

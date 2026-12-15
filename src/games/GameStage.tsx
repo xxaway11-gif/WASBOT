@@ -41,7 +41,7 @@ export const GameStage: React.FC<GameStageProps> = ({
     onSaveBestScore(game.slug, score);
   };
 
-  const cmd = `${prefix}play ${game.slug}`;
+  const cmd = `${prefix}start ${game.slug}`;
   const copyCmd = () => {
     void navigator.clipboard?.writeText(cmd);
     setCopied(true);
