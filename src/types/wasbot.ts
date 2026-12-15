@@ -23,6 +23,23 @@ export interface BotLogEntry {
   text: string;
 }
 
+export interface UserAccount {
+  id: string;
+  username: string;
+  displayName: string;
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+export interface CustomCommandItem {
+  trigger: string;
+  response: string;
+  mode: 'static' | 'ai';
+  description: string;
+  createdBy: string;
+  createdAt: string;
+}
+
 export interface WhatsAppPublicState {
   connectionState: ConnectionState;
   mode: 'qr' | 'phone' | null;
@@ -38,6 +55,7 @@ export interface WhatsAppPublicState {
   geminiSystemPrompt: string;
   afkReason: string | null;
   plugins: PluginItem[];
+  customCommands: CustomCommandItem[];
   logs: BotLogEntry[];
   startedAt: string;
   sessionAvailable: boolean;

@@ -1,15 +1,29 @@
-import React, { useMemo, useState } from 'react';
-import type { ActiveTab, KeepAliveStatus, SystemMetrics, WhatsAppPublicState } from '../types/wasbot';
+import React, { useMemo, useRef, useState } from 'react';
+import type {
+  ActiveTab,
+  KeepAliveStatus,
+  SystemMetrics,
+  UserAccount,
+  WhatsAppPublicState,
+} from '../types/wasbot';
 import { ALL_CAPABILITIES, CAPABILITY_CATEGORIES } from '../../shared/levanterCatalog';
-import { Search, Send, Terminal } from 'lucide-react';
+import { Plus, Search, Send, Terminal, Trash2 } from 'lucide-react';
 
 interface OverviewPanelProps {
+  currentUser: UserAccount;
   whatsapp: WhatsAppPublicState;
   keepAlive: KeepAliveStatus;
   system: SystemMetrics;
   onNavigate: (tab: ActiveTab) => void;
   onTogglePlugin: (id: string) => void;
   onRunCommand: (cmd: string) => Promise<string>;
+  onSaveCustomCommand: (input: {
+    trigger: string;
+    response: string;
+    mode: 'static' | 'ai';
+    description: string;
+  }) => Promise<void>;
+  onDeleteCustomCommand: (trigger: string) => Promise<void>;
 }
 
 const QUICK_COMMANDS = [
@@ -19,25 +33,37 @@ const QUICK_COMMANDS = [
   '.list',
   '.mp snake',
   '.enter',
-  '.vv',
+  '.mycmds',
   '.viewdelettext',
 ];
 
 export const OverviewPanel: React.FC<OverviewPanelProps> = ({
+  currentUser,
   whatsapp,
   keepAlive,
   system,
   onNavigate,
   onTogglePlugin,
   onRunCommand,
+  onSaveCustomCommand,
+  onDeleteCustomCommand,
 }) => {
   const [cmdInput, setCmdInput] = useState('');
   const [cmdBusy, setCmdBusy] = useState(false);
   const [lastReply, setLastReply] = useState<string | null>(null);
   const [imgFailed, setImgFailed] = useState(false);
-  const [rightTab, setRightTab] = useState<'plugins' | 'commands'>('commands');
+  const [rightTab, setRightTab] = useState<'plugins' | 'commands' | 'custom'>('commands');
   const [cmdSearch, setCmdSearch] = useState('');
   const [cmdCategory, setCmdCategory] = useState<string>('All');
+
+  // Add Custom Command state
+  const [customTrigger, setCustomTrigger] = useState('');
+  const [customMode, setCustomMode] = useState<'static' | 'ai'>('static');
+  const [customResponse, setCustomResponse] = useState('');
+  const [customDesc, setCustomDesc] = useState('');
+  const [customBusy, setCustomBusy] = useState(false);
+  const [customFeedback, setCustomFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const customSectionRef = useRef<HTMLDivElement | null>(null);
 
   const activePlugins = whatsapp.plugins.filter((p) => p.enabled).length;
 
@@ -69,6 +95,41 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
     }
   };
 
+  const handleSaveCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (customBusy) return;
+    setCustomBusy(true);
+    setCustomFeedback(null);
+    try {
+      await onSaveCustomCommand({
+        trigger: customTrigger,
+        response: customResponse,
+        mode: customMode,
+        description: customDesc,
+      });
+      const cleanTrig = customTrigger.trim().replace(/^[.!/#]+/, '').toLowerCase();
+      setCustomFeedback({
+        ok: true,
+        text: `Saved ${whatsapp.prefix}${cleanTrig} — ready in WhatsApp and Command Tester.`,
+      });
+      setCustomTrigger('');
+      setCustomResponse('');
+      setCustomDesc('');
+    } catch (err) {
+      setCustomFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Unable to save command',
+      });
+    } finally {
+      setCustomBusy(false);
+    }
+  };
+
+  const openCustomBuilder = () => {
+    setRightTab('custom');
+    customSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
   return (
     <div className="flex flex-col gap-8">
       {/* Hero Split */}
@@ -76,13 +137,13 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
         <div className="lg:col-span-7 p-6 sm:p-8 flex flex-col justify-between gap-6">
           <div className="flex flex-col gap-3">
             <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-              Levanter-Compatible Multi-Device WhatsApp Platform · {ALL_CAPABILITIES.length.toLocaleString()}+ Commands
+              Signed in as {currentUser.displayName} · {ALL_CAPABILITIES.length.toLocaleString()}+ Commands Ready
             </div>
             <h1 className="text-3xl sm:text-4xl font-display font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
               Lightweight WhatsApp automation, 108 games, and Gemini AI in one hub.
             </h1>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 max-w-2xl leading-relaxed">
-              Link any WhatsApp account via QR scan or 8-digit phone pairing code, keep Render free-tier instances awake automatically, and run over {ALL_CAPABILITIES.length.toLocaleString()} Levanter commands, games, converters, and Gemini AI tools with simple typing.
+              Link any WhatsApp account via QR scan or 8-digit phone pairing code, add custom commands on the fly, and run over {ALL_CAPABILITIES.length.toLocaleString()} Levanter commands, 3D games, and Gemini AI tools.
             </p>
           </div>
 
@@ -96,17 +157,18 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('games')}
-              className="px-5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-800 dark:text-slate-100 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap"
+              onClick={openCustomBuilder}
+              className="px-5 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-800 dark:text-slate-100 text-sm font-medium transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
             >
-              Open 108-Game Arcade
+              <Plus className="w-4 h-4 text-emerald-500" />
+              Add Custom Command
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('keepalive')}
+              onClick={() => onNavigate('games')}
               className="px-4 py-2.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors cursor-pointer whitespace-nowrap"
             >
-              Configure Anti-Sleep
+              Open 108-Game Arcade
             </button>
           </div>
         </div>
@@ -234,9 +296,12 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
           </div>
         </div>
 
-        <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col gap-4">
+        <div
+          ref={customSectionRef}
+          className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 flex flex-col gap-4"
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            <div className="inline-flex flex-wrap p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setRightTab('commands')}
@@ -247,6 +312,17 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
                 }`}
               >
                 All {ALL_CAPABILITIES.length.toLocaleString()}+ Commands
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightTab('custom')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                  rightTab === 'custom'
+                    ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                Add Command ({whatsapp.customCommands.length})
               </button>
               <button
                 type="button"
@@ -326,6 +402,133 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
                 ))}
               </div>
             </>
+          ) : rightTab === 'custom' ? (
+            <div className="flex flex-col gap-4">
+              <form
+                onSubmit={(e) => void handleSaveCustom(e)}
+                className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col gap-3"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <input
+                    type="text"
+                    value={customTrigger}
+                    onChange={(e) => setCustomTrigger(e.target.value)}
+                    placeholder="Trigger (e.g. rules)"
+                    required
+                    maxLength={32}
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <select
+                    value={customMode}
+                    onChange={(e) => setCustomMode(e.target.value === 'ai' ? 'ai' : 'static')}
+                    aria-label="Custom command mode"
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="static">Static Text Reply</option>
+                    <option value="ai">Gemini AI Prompt</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={customDesc}
+                    onChange={(e) => setCustomDesc(e.target.value)}
+                    placeholder="Short note (optional)"
+                    maxLength={120}
+                    className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <textarea
+                  value={customResponse}
+                  onChange={(e) => setCustomResponse(e.target.value)}
+                  rows={3}
+                  required
+                  maxLength={1000}
+                  placeholder={
+                    customMode === 'ai'
+                      ? 'AI Prompt (e.g. Summarize {args} in 3 bullet points for {user})'
+                      : 'Reply text (e.g. Welcome {user}! Today is {date}. Args: {args})'
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                />
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Placeholders: <code className="font-mono">{'{user}'}</code>,{' '}
+                    <code className="font-mono">{'{args}'}</code>,{' '}
+                    <code className="font-mono">{'{date}'}</code> · Or type{' '}
+                    <code className="font-mono">.addcmd name | reply</code>
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={customBusy}
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {customBusy ? 'Saving...' : 'Save Command'}
+                  </button>
+                </div>
+
+                {customFeedback && (
+                  <div
+                    className={`text-xs px-3 py-2 rounded-lg border ${
+                      customFeedback.ok
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-300'
+                    }`}
+                  >
+                    {customFeedback.text}
+                  </div>
+                )}
+              </form>
+
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[210px] overflow-y-auto pr-1">
+                {whatsapp.customCommands.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    No custom commands saved yet. Create one above and test it immediately with or without a prefix.
+                  </div>
+                ) : (
+                  whatsapp.customCommands.map((c) => (
+                    <div key={c.trigger} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                          <code className="font-mono text-emerald-600 dark:text-emerald-400">
+                            {whatsapp.prefix}{c.trigger}
+                          </code>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                            {c.mode === 'ai' ? 'Gemini AI' : 'Static Reply'}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 truncate">
+                            by {c.createdBy}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                          {c.response}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void submitCommand(`${whatsapp.prefix}${c.trigger}`)}
+                          className="px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+                        >
+                          Test
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteCustomCommand(c.trigger)}
+                          aria-label={`Delete ${c.trigger}`}
+                          className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:border-rose-500 text-slate-500 hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-[380px] overflow-y-auto pr-1">
               {whatsapp.plugins.map((plugin) => (

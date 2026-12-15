@@ -23,6 +23,12 @@ import {
   type MultiplayerRoomPublic,
 } from './gamesEngine.ts';
 import { handleExtendedLevanterCommand } from './levanterCommands.ts';
+import {
+  listCustomCommands,
+  upsertCustomCommand,
+  removeCustomCommand,
+  type CustomCommandItem,
+} from './userStore.ts';
 import { ALL_CAPABILITIES, AI_ROLE_MAP } from '../shared/levanterCatalog.ts';
 import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
 
@@ -75,6 +81,7 @@ export interface WhatsAppPublicState {
   geminiSystemPrompt: string;
   afkReason: string | null;
   plugins: PluginItem[];
+  customCommands: CustomCommandItem[];
   logs: BotLogEntry[];
   startedAt: string;
   sessionAvailable: boolean;
@@ -106,7 +113,7 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'uuid', 'vars', 'b64', 'c2f', 'todo', 'note', 'budget', 'poll', 'tagall', 'antilink',
   'fancy', 'weather', 'wiki', 'afk', 'block', 'unblock', 'broadcast', 'forward',
   'getjids', 'setabout', 'setstatus', 'vv', 'antivv', 'antiviewdelettext',
-  'viewdelettext', 'restoredelettext',
+  'viewdelettext', 'restoredelettext', 'addcmd', 'delcmd', 'removecmd', 'mycmds', 'customcmds',
 ]);
 
 interface CachedIncomingMsg {
@@ -220,10 +227,33 @@ export class WhatsAppBotManager {
       geminiSystemPrompt: this.geminiSystemPrompt,
       afkReason: this.afkReason,
       plugins: this.plugins,
+      customCommands: listCustomCommands(),
       logs: this.logs,
       startedAt: this.startedAt,
       sessionAvailable: fs.existsSync(credsPath),
     };
+  }
+
+  public addCustomCommand(input: {
+    trigger: string;
+    response: string;
+    mode?: 'static' | 'ai';
+    description?: string;
+    createdBy: string;
+  }): CustomCommandItem[] {
+    const next = upsertCustomCommand(input);
+    const cleanTrigger = input.trigger.trim().replace(/^[.!/#]+/, '').toLowerCase();
+    this.pushLog('system', input.createdBy, `Saved custom command ${this.prefix}${cleanTrigger}`);
+    return next;
+  }
+
+  public deleteCustomCommand(trigger: string): { removed: boolean; commands: CustomCommandItem[] } {
+    const res = removeCustomCommand(trigger);
+    if (res.removed) {
+      const cleanTrigger = trigger.trim().replace(/^[.!/#]+/, '').toLowerCase();
+      this.pushLog('system', 'WASBOT.io', `Removed custom command ${this.prefix}${cleanTrigger}`);
+    }
+    return res;
   }
 
   public async connectWithQR(): Promise<WhatsAppPublicState> {
@@ -662,7 +692,8 @@ export class WhatsAppBotManager {
       }
 
       const firstToken = trimmed.split(/\s+/)[0].toLowerCase();
-      if (PREFIX_FREE_SHORTCUTS.has(firstToken)) {
+      const isSavedCustomTrigger = listCustomCommands().some((c) => c.trigger === firstToken);
+      if (PREFIX_FREE_SHORTCUTS.has(firstToken) || isSavedCustomTrigger) {
         withoutPrefix = trimmed;
       } else if ((this.geminiAutoReply || forceAiFallback) && this.isPluginOn('gemini')) {
         try {
@@ -959,6 +990,72 @@ export class WhatsAppBotManager {
       !this.isPluginOn('gemini')
     ) {
       return 'Gemini plugin is currently disabled.';
+    }
+
+    if (cmd === 'addcmd' || cmd === 'newcmd') {
+      const pipeIdx = args.indexOf('|');
+      if (pipeIdx === -1) {
+        return `Usage: \`${p}addcmd <trigger> | <reply or ai:prompt>\`\nExample: \`${p}addcmd rules | Welcome {user}! Keep it respectful.\`\nAI Example: \`${p}addcmd pitch | ai:Write a short 2-line pitch for {args}\``;
+      }
+      const rawTrig = args.slice(0, pipeIdx).trim();
+      const rawBody = args.slice(pipeIdx + 1).trim();
+      const isAi = /^ai:/i.test(rawBody);
+      const cleanBody = isAi ? rawBody.slice(3).trim() : rawBody;
+      try {
+        const updated = this.addCustomCommand({
+          trigger: rawTrig,
+          response: cleanBody,
+          mode: isAi ? 'ai' : 'static',
+          createdBy: senderName,
+        });
+        const cleanTrigger = rawTrig.replace(/^[.!/#]+/, '').toLowerCase();
+        return `✅ *Custom Command Saved:* \`${p}${cleanTrigger}\` (${isAi ? 'Gemini AI' : 'Text'} · ${updated.length} total)\nRun it anytime with \`${p}${cleanTrigger}\` or \`${cleanTrigger}\`.`;
+      } catch (err) {
+        return `⚠️ ${err instanceof Error ? err.message : 'Unable to save custom command.'}`;
+      }
+    }
+
+    if (cmd === 'delcmd' || cmd === 'removecmd') {
+      if (!args) return `Usage: \`${p}delcmd <trigger>\``;
+      const res = this.deleteCustomCommand(args);
+      const cleanTrigger = args.trim().replace(/^[.!/#]+/, '').toLowerCase();
+      return res.removed
+        ? `🗑️ Deleted custom command \`${p}${cleanTrigger}\`.`
+        : `Custom command \`${cleanTrigger}\` not found. Check \`${p}mycmds\`.`;
+    }
+
+    if (cmd === 'mycmds' || cmd === 'customcmds') {
+      const customList = listCustomCommands();
+      if (customList.length === 0) {
+        return `🧩 *No Custom Commands Yet*\nCreate one with \`${p}addcmd rules | Welcome {user}!\` or from the Overview dashboard.`;
+      }
+      const lines = customList
+        .slice(0, 25)
+        .map((c) => `• \`${p}${c.trigger}\` (${c.mode === 'ai' ? 'Gemini AI' : 'Reply'}) — _${c.description}_`)
+        .join('\n');
+      return `🧩 *Custom Commands (${customList.length})*\n\n${lines}`;
+    }
+
+    const customCmd = listCustomCommands().find((c) => c.trigger === cmd);
+    if (customCmd) {
+      const rendered = customCmd.response
+        .replace(/\{user\}/gi, senderName)
+        .replace(/\{args\}/gi, args || '')
+        .replace(/\{date\}/gi, new Date().toLocaleDateString());
+      if (customCmd.mode === 'ai') {
+        if (!this.isPluginOn('gemini')) {
+          return 'Gemini AI plugin is currently disabled.';
+        }
+        try {
+          const aiRes = await askGemini(rendered, {
+            systemInstruction: this.geminiSystemPrompt,
+          });
+          return aiRes.text;
+        } catch (err) {
+          return `Custom AI command error: ${err instanceof Error ? err.message : 'Request failed'}`;
+        }
+      }
+      return rendered;
     }
 
     const extendedReply = await handleExtendedLevanterCommand(

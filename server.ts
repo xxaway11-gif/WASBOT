@@ -15,6 +15,13 @@ import {
   launchWebMultiplayerRoom,
   actWebMultiplayerRoom,
 } from './server/gamesEngine.ts';
+import {
+  loginUser,
+  registerUser,
+  verifyBearerToken,
+  revokeBearerToken,
+  listCustomCommands,
+} from './server/userStore.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -100,6 +107,102 @@ async function bootstrap() {
         gamesCount: GAMES_CATALOG.length,
       },
     });
+  });
+
+  const requireAuth = (req: express.Request, res: express.Response) => {
+    const user = verifyBearerToken(req.headers.authorization);
+    if (!user) {
+      res.status(401).json({
+        ok: false,
+        error: 'Authentication required. Please log in with your username.',
+      });
+      return null;
+    }
+    return user;
+  };
+
+  // Username Auth Routes (Login & Create User)
+  app.post('/api/auth/register', (req, res) => {
+    try {
+      const username = typeof req.body?.username === 'string' ? req.body.username : '';
+      const result = registerUser(username);
+      res.status(201).json({ ok: true, ...result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to create user';
+      const status = message.includes('already exists') ? 409 : 400;
+      res.status(status).json({ ok: false, error: message });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const username = typeof req.body?.username === 'string' ? req.body.username : '';
+      const result = loginUser(username);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to login';
+      if (message === 'USER_NOT_FOUND') {
+        res.status(404).json({
+          ok: false,
+          code: 'USER_NOT_FOUND',
+          error: 'No user found with that username. Tap Create User to register.',
+        });
+        return;
+      }
+      res.status(400).json({ ok: false, error: message });
+    }
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    res.json({ ok: true, user });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    revokeBearerToken(req.headers.authorization);
+    res.json({ ok: true });
+  });
+
+  // Custom Bot Commands Routes
+  app.get('/api/commands/custom', (_req, res) => {
+    res.json({ ok: true, commands: listCustomCommands() });
+  });
+
+  app.post('/api/commands/custom', (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const trigger = typeof req.body?.trigger === 'string' ? req.body.trigger : '';
+      const response = typeof req.body?.response === 'string' ? req.body.response : '';
+      const mode = req.body?.mode === 'ai' ? 'ai' : 'static';
+      const description = typeof req.body?.description === 'string' ? req.body.description : '';
+      const commands = botManager.addCustomCommand({
+        trigger,
+        response,
+        mode,
+        description,
+        createdBy: user.displayName,
+      });
+      res.json({ ok: true, commands, state: botManager.getPublicState() });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save custom command',
+      });
+    }
+  });
+
+  app.delete('/api/commands/custom/:trigger', (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const trigger = String(req.params.trigger || '');
+    const result = botManager.deleteCustomCommand(trigger);
+    if (!result.removed) {
+      res.status(404).json({ ok: false, error: 'Custom command not found.' });
+      return;
+    }
+    res.json({ ok: true, commands: result.commands, state: botManager.getPublicState() });
   });
 
   // WhatsApp Connection Routes

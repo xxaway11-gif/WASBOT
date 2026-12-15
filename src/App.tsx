@@ -4,8 +4,10 @@ import type {
   KeepAliveStatus,
   MultiplayerRoomPublic,
   SystemMetrics,
+  UserAccount,
   WhatsAppPublicState,
 } from './types/wasbot';
+import { HeroAuthPage } from './components/HeroAuthPage';
 import { OverviewPanel } from './components/OverviewPanel';
 import { ConnectPanel } from './components/ConnectPanel';
 import { GamesArcadePanel } from './components/GamesArcadePanel';
@@ -16,6 +18,7 @@ import {
   Bot,
   Gamepad2,
   LayoutDashboard,
+  LogOut,
   Moon,
   QrCode,
   Sun,
@@ -37,6 +40,7 @@ const INITIAL_WHATSAPP: WhatsAppPublicState = {
     'You are WASBOT.io AI, a fast, witty, concise WhatsApp assistant built on Levanter architecture.',
   afkReason: null,
   plugins: [],
+  customCommands: [],
   logs: [],
   startedAt: new Date().toISOString(),
   sessionAvailable: false,
@@ -62,6 +66,8 @@ const INITIAL_SYSTEM: SystemMetrics = {
 };
 
 export default function App() {
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [darkMode, setDarkMode] = useState(true);
   const [whatsapp, setWhatsapp] = useState<WhatsAppPublicState>(INITIAL_WHATSAPP);
@@ -232,6 +238,75 @@ export default function App() {
     setKeepAlive(data.status);
   };
 
+  const handleAuthenticated = (user: UserAccount, token: string) => {
+    setCurrentUser(user);
+    setAuthToken(token);
+    void fetchStatus();
+  };
+
+  const handleLogout = async () => {
+    if (authToken) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+    setAuthToken(null);
+    setCurrentUser(null);
+    setActiveTab('overview');
+  };
+
+  const handleSaveCustomCommand = async (input: {
+    trigger: string;
+    response: string;
+    mode: 'static' | 'ai';
+    description: string;
+  }) => {
+    const res = await fetch('/api/commands/custom', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: JSON.stringify(input),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      state?: WhatsAppPublicState;
+    };
+    if (res.status === 401) {
+      setAuthToken(null);
+      setCurrentUser(null);
+      throw new Error(data.error || 'Session expired. Please login again.');
+    }
+    if (!res.ok || data.ok === false || !data.state) {
+      throw new Error(data.error || 'Unable to save custom command');
+    }
+    setWhatsapp(data.state);
+  };
+
+  const handleDeleteCustomCommand = async (trigger: string) => {
+    const res = await fetch(`/api/commands/custom/${encodeURIComponent(trigger)}`, {
+      method: 'DELETE',
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      state?: WhatsAppPublicState;
+    };
+    if (res.status === 401) {
+      setAuthToken(null);
+      setCurrentUser(null);
+      throw new Error(data.error || 'Session expired. Please login again.');
+    }
+    if (!res.ok || data.ok === false || !data.state) {
+      throw new Error(data.error || 'Unable to delete custom command');
+    }
+    setWhatsapp(data.state);
+  };
+
   const navItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'connect', label: 'Connect', icon: <QrCode className="w-4 h-4" /> },
@@ -239,6 +314,16 @@ export default function App() {
     { id: 'gemini', label: 'Gemini AI', icon: <Bot className="w-4 h-4" /> },
     { id: 'keepalive', label: 'Keep-Alive', icon: <Activity className="w-4 h-4" /> },
   ];
+
+  if (!currentUser || !authToken) {
+    return (
+      <HeroAuthPage
+        darkMode={darkMode}
+        onToggleDarkMode={() => setDarkMode((d) => !d)}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -327,6 +412,12 @@ export default function App() {
               Runtime Summary
             </div>
             <div className="space-y-1.5 text-xs tabular-nums">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">User</span>
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400 truncate">
+                  {currentUser.displayName}
+                </span>
+              </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Session</span>
                 <span className="font-medium capitalize">{whatsapp.connectionState.replace('_', ' ')}</span>
@@ -341,14 +432,24 @@ export default function App() {
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setDarkMode((d) => !d)}
-              className="mt-1 w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              {darkMode ? 'Switch to Light' : 'Switch to Dark'}
-            </button>
+            <div className="flex flex-col gap-2 mt-1">
+              <button
+                type="button"
+                onClick={() => setDarkMode((d) => !d)}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                {darkMode ? 'Switch to Light' : 'Switch to Dark'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Logout
+              </button>
+            </div>
           </div>
         </aside>
 
@@ -356,12 +457,15 @@ export default function App() {
         <main className="flex-1 min-w-0">
           {activeTab === 'overview' && (
             <OverviewPanel
+              currentUser={currentUser}
               whatsapp={whatsapp}
               keepAlive={keepAlive}
               system={system}
               onNavigate={setActiveTab}
               onTogglePlugin={(id) => void handleTogglePlugin(id)}
               onRunCommand={handleRunCommand}
+              onSaveCustomCommand={handleSaveCustomCommand}
+              onDeleteCustomCommand={handleDeleteCustomCommand}
             />
           )}
           {activeTab === 'connect' && (
