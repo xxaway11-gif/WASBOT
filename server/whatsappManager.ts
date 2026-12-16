@@ -795,7 +795,20 @@ export class WhatsAppBotManager {
       const b64 = cleaned.slice('WASBOT~'.length);
       jsonStr = Buffer.from(b64, 'base64').toString('utf-8');
     } else {
-      throw new Error('Invalid Session ID format. Expected prefix WASBOT2~... or WASBOT~...');
+      // Also accept raw base64-encoded creds.json or gzipped base64 without prefix
+      const rawBuf = Buffer.from(cleaned, 'base64');
+      try {
+        jsonStr =
+          rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b
+            ? zlib.gunzipSync(rawBuf).toString('utf-8')
+            : rawBuf.toString('utf-8');
+        const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || (!('noiseKey' in parsed) && !('me' in parsed))) {
+          throw new Error('Not a WhatsApp credentials object');
+        }
+      } catch {
+        throw new Error('Invalid Session ID format. Expected WASBOT2~... or WASBOT~... (get yours via .session).');
+      }
     }
     JSON.parse(jsonStr);
     // Start with a clean auth dir containing the restored creds.json so stale signal keys never cause Bad MAC

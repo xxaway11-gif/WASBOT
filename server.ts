@@ -1,9 +1,16 @@
 import 'dotenv/config';
+import dotenv from 'dotenv';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import http from 'node:http';
 import path from 'node:path';
+
+const levanterConfigEnv = path.resolve(process.cwd(), 'config.env');
+if (fs.existsSync(levanterConfigEnv)) {
+  dotenv.config({ path: levanterConfigEnv });
+}
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { KeepAliveEngine } from './server/keepAlive.ts';
