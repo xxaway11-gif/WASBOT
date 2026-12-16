@@ -1,4 +1,13 @@
-import { GAMES_CATALOG, type GameDefinition } from '../shared/gamesCatalog.ts';
+import {
+  GAMES_CATALOG,
+  applyDifficultyToConfig,
+  generateAutoGame,
+  normalizeGameLevel,
+  parseGameLevelInput,
+  type GameDefinition,
+  type GameEngineType,
+  type GameLevel,
+} from '../shared/gamesCatalog.ts';
 import {
   getWordsForLanguage,
   pickCrosswordForLanguage,
@@ -11,6 +20,18 @@ interface MineCell {
   revealed: boolean;
   flagged: boolean;
   adjacent: number;
+}
+
+interface MinerCell {
+  kind: 'empty' | 'rock' | 'gold' | 'diamond' | 'bomb';
+  dug: boolean;
+}
+
+interface AircraftEnemy {
+  lane: number;
+  row: number;
+  kind: 'drone' | 'bomber' | 'star';
+  hp: number;
 }
 
 export interface MultiplayerPlayer {
@@ -26,8 +47,9 @@ export interface MultiplayerRoomPublic {
   gameSlug: string;
   gameTitle: string;
   engine: string;
+  difficulty: GameLevel;
   hostName: string;
-  status: 'lobby' | 'playing' | 'finished';
+  status: 'setup' | 'lobby' | 'playing' | 'finished';
   mode: 'multiplayer' | 'solo';
   maxPlayers: null;
   players: MultiplayerPlayer[];
@@ -38,6 +60,7 @@ export interface MultiplayerRoomPublic {
   turnCountdownSeconds?: number;
   boardSummary: string;
   lastMessage: string;
+  customGame?: GameDefinition;
 }
 
 interface ChatSessionState {
@@ -147,6 +170,23 @@ interface ChatSessionState {
   spellingRound?: number;
   spellingMaxRounds?: number;
   spellingScore?: number;
+  // Gold Rush Miner
+  minerGrid?: MinerCell[];
+  minerSize?: number;
+  minerPos?: [number, number];
+  minerScore?: number;
+  minerTarget?: number;
+  minerLives?: number;
+  // Sky Striker Aircraft
+  airLanes?: number;
+  airJetLane?: number;
+  airEnemies?: AircraftEnemy[];
+  airScore?: number;
+  airShields?: number;
+  airWave?: number;
+  airMaxWaves?: number;
+  airKills?: number;
+  difficulty?: GameLevel;
   lastMessage?: string;
 }
 
@@ -424,6 +464,112 @@ function renderSnakeBoard(
     rows.push(line);
   }
   return rows.join('\n');
+}
+
+function parseDirectionSteps(rawInput: string): Array<[number, number]> | null {
+  const dirMap: Record<string, [number, number]> = {
+    up: [0, -1], u: [0, -1], w: [0, -1],
+    down: [0, 1], d: [0, 1], s: [0, 1],
+    left: [-1, 0], l: [-1, 0], a: [-1, 0],
+    right: [1, 0], r: [1, 0],
+  };
+  const compact = rawInput
+    .trim()
+    .toLowerCase()
+    .replace(/\s*(?:×|x|\*)\s*/g, '×');
+  if (!compact) return null;
+  const tokens = compact.split(/[\s,;]+/).filter(Boolean);
+  if (tokens.length === 0) return null;
+
+  const steps: Array<[number, number]> = [];
+  for (const tok of tokens) {
+    const m = tok.match(/^(up|u|w|down|d|s|left|l|a|right|r)(?:×?(\d+))?$/i);
+    if (!m) return null;
+    const delta = dirMap[m[1].toLowerCase()];
+    if (!delta) return null;
+    const count = Math.min(12, Math.max(1, m[2] ? Number(m[2]) : 1));
+    for (let i = 0; i < count; i++) {
+      steps.push(delta);
+      if (steps.length >= 16) break;
+    }
+    if (steps.length >= 16) break;
+  }
+  return steps.length > 0 ? steps : null;
+}
+
+function buildMinerCells(size: number, bombs: number): MinerCell[] {
+  const total = size * size;
+  const cells: MinerCell[] = Array.from({ length: total }, () => ({ kind: 'rock', dug: false }));
+  cells[0] = { kind: 'empty', dug: true };
+  const indices = Array.from({ length: total - 1 }, (_, i) => i + 1).sort(() => Math.random() - 0.5);
+  let cursor = 0;
+  for (let b = 0; b < Math.min(bombs, total - 5) && cursor < indices.length; b++) {
+    cells[indices[cursor++]] = { kind: 'bomb', dug: false };
+  }
+  const diamonds = Math.max(2, Math.floor(size * 0.6));
+  for (let d = 0; d < diamonds && cursor < indices.length; d++) {
+    cells[indices[cursor++]] = { kind: 'diamond', dug: false };
+  }
+  const golds = Math.max(5, Math.floor(total * 0.28));
+  for (let g = 0; g < golds && cursor < indices.length; g++) {
+    cells[indices[cursor++]] = { kind: 'gold', dug: false };
+  }
+  return cells;
+}
+
+function renderMinerBoard(grid: MinerCell[], size: number, pos: [number, number]): string {
+  const rows: string[] = [];
+  for (let y = 0; y < size; y++) {
+    let line = '';
+    for (let x = 0; x < size; x++) {
+      if (pos[0] === x && pos[1] === y) {
+        line += '⛏️';
+      } else {
+        const cell = grid[y * size + x];
+        if (!cell.dug) line += '🪨';
+        else if (cell.kind === 'diamond') line += '💎';
+        else if (cell.kind === 'gold') line += '🪙';
+        else if (cell.kind === 'bomb') line += '💥';
+        else line += '⬜';
+      }
+    }
+    rows.push(line);
+  }
+  return rows.join('\n');
+}
+
+function spawnAircraftEnemy(lanes: number, wave: number): AircraftEnemy {
+  const roll = Math.random();
+  const kind: AircraftEnemy['kind'] = roll < 0.16 ? 'star' : roll < 0.4 ? 'bomber' : 'drone';
+  return {
+    lane: Math.floor(Math.random() * lanes),
+    row: 0,
+    kind,
+    hp: kind === 'bomber' && wave >= 3 ? 2 : 1,
+  };
+}
+
+function renderAircraftBoard(lanes: number, jetLane: number, enemies: AircraftEnemy[]): string {
+  const rowsCount = 6;
+  const header = Array.from({ length: lanes }, (_, i) => emojiNum(i + 1)).join('');
+  const lines: string[] = [header];
+  for (let r = 0; r < rowsCount; r++) {
+    let rowStr = '';
+    for (let l = 0; l < lanes; l++) {
+      if (r === rowsCount - 1 && l === jetLane) {
+        rowStr += '🚀';
+      } else {
+        const en = enemies.find((e) => e.row === r && e.lane === l);
+        if (en) {
+          rowStr += en.kind === 'star' ? '⭐' : en.kind === 'bomber' ? '💣' : '🛸';
+        } else {
+          rowStr += '🌌';
+        }
+      }
+    }
+    lines.push(rowStr);
+  }
+  return lines.join('\n');
 }
 
 function scrambleWord(word: string): string {
@@ -763,7 +909,15 @@ function buildPlayingBoardMessage(session: ChatSessionState, prefix: string): st
   if (session.engine === 'snake') {
     const icon = session.snakeSnackIcon || '🍎';
     const label = session.snakeSnackMode ? '🍔 *SNACK DASH*' : '🐲 *SERPENT*';
-    return `${label} — *${session.title}*${roster}\n🐲 Head · 🟢 Body · ${icon} Snack · *Score: ${session.snakeScore}* · ${clockNote}\n\n${renderSnakeBoard(session.snakeBody!, session.snakeFood!, session.snakeGrid!, icon)}\n\nReply \`up\`, \`down\`, \`left\`, \`right\` (or \`w/a/s/d\`).`;
+    return `${label} — *${session.title}*${roster}\n🐲 Head · 🟢 Body · ${icon} Snack · *Score: ${session.snakeScore}* · ${clockNote}\n\n${renderSnakeBoard(session.snakeBody!, session.snakeFood!, session.snakeGrid!, icon)}\n\nReply \`up\`, \`down\`, \`left\`, \`right\` — or multi-step like \`up×3\`, \`right×4\`, \`up×2 right×3\`.`;
+  }
+
+  if (session.engine === 'miner') {
+    return `⛏️ *${session.title}* (#${session.gameDef?.id || 1})${roster}\n💎 Target: *${session.minerTarget} pts* · Score: *${session.minerScore}* · ❤️ Lives: *${session.minerLives}* · ${clockNote}\n\n${renderMinerBoard(session.minerGrid!, session.minerSize!, session.minerPos!)}\n\nReply \`up/down/left/right\`, multi-step like \`right×2 down×2\`, or \`row col\`.`;
+  }
+
+  if (session.engine === 'aircraft') {
+    return `✈️ *${session.title}* (#${session.gameDef?.id || 1})${roster}\n🚀 Wave *${session.airWave}/${session.airMaxWaves}* · Score: *${session.airScore}* · 🛡️ Shields: *${session.airShields}* · ${clockNote}\n\n${renderAircraftBoard(session.airLanes!, session.airJetLane!, session.airEnemies!)}\n\nReply \`left\`, \`right\`, \`fire\`, or lane *1-${session.airLanes}*!`;
   }
 
   if (session.engine === 'football') {
@@ -839,6 +993,7 @@ function initializeGameState(
     gameDef: game,
     title,
     slug,
+    difficulty: game ? normalizeGameLevel(game.difficulty) : 'Mid',
     mode,
     status,
     hostId,
@@ -902,6 +1057,28 @@ function initializeGameState(
     session.snakeSnackIcon = cfg.snackMode
       ? SNACK_ICONS[Math.floor(Math.random() * SNACK_ICONS.length)]
       : '🍎';
+  } else if (engine === 'miner') {
+    const size = Math.min(7, Math.max(5, Number(cfg.size || 6)));
+    const bombs = Number(cfg.bombs || 5);
+    session.minerSize = size;
+    session.minerGrid = buildMinerCells(size, bombs);
+    session.minerPos = [0, 0];
+    session.minerScore = 0;
+    session.minerTarget = Number(cfg.target || 150);
+    session.minerLives = 3;
+  } else if (engine === 'aircraft') {
+    const lanes = Math.min(7, Math.max(5, Number(cfg.lanes || 7)));
+    session.airLanes = lanes;
+    session.airJetLane = Math.floor(lanes / 2);
+    session.airWave = 1;
+    session.airMaxWaves = Number(cfg.waves || 6);
+    session.airShields = Number(cfg.shields || 3);
+    session.airScore = 0;
+    session.airKills = 0;
+    session.airEnemies = [spawnAircraftEnemy(lanes, 1), spawnAircraftEnemy(lanes, 1)];
+    if (session.airEnemies[1].lane === session.airEnemies[0].lane) {
+      session.airEnemies[1].lane = (session.airEnemies[0].lane + 2) % lanes;
+    }
   } else if (engine === 'football') {
     session.footballGoals = 0;
     session.footballSaves = 0;
@@ -1002,21 +1179,23 @@ function startGameSession(
   multiplayer: boolean,
   senderId: string,
   senderName: string,
-  langOverride?: string
+  langOverride?: string,
+  skipLobbyCountdown = false
 ): string {
   const mode = multiplayer ? 'multiplayer' : 'solo';
+  const initialStatus = multiplayer && !skipLobbyCountdown ? 'lobby' : 'playing';
   const session = initializeGameState(
     chatId,
     game,
     customEngine,
     mode,
-    multiplayer ? 'lobby' : 'playing',
+    initialStatus,
     senderId,
     senderName,
     langOverride
   );
 
-  if (!multiplayer) {
+  if (!multiplayer || skipLobbyCountdown) {
     const msg = buildPlayingBoardMessage(session, prefix);
     armTurnTimeout(session, prefix);
     session.lastMessage = msg;
@@ -1032,7 +1211,7 @@ function startGameSession(
   }, 40_000);
 
   const openMsg = `🎮 *MULTIPLAYER LOBBY OPEN!*
-🏆 *Game:* *${session.title}*
+🏆 *Game:* *${session.title}* (${session.difficulty || 'Mid'})
 👑 *Host:* *${senderName}*
 👥 *Player Limit:* ♾️ *Unlimited*
 ⏳ *Countdown:* *40 seconds* · *Turn Timer:* *30s*
@@ -1355,47 +1534,210 @@ function processEngineMove(
   }
 
   if (session.engine === 'snake') {
-    const dirMap: Record<string, [number, number]> = {
-      up: [0, -1], u: [0, -1], w: [0, -1],
-      down: [0, 1], d: [0, 1], s: [0, 1],
-      left: [-1, 0], l: [-1, 0], a: [-1, 0],
-      right: [1, 0], r: [1, 0],
-    };
-    const delta = dirMap[lower];
-    if (!delta) return null;
+    const steps = parseDirectionSteps(trimmed);
+    if (!steps) return null;
     const grid = session.snakeGrid!;
     const body = session.snakeBody!;
-    const food = session.snakeFood!;
-    let nx = body[0][0] + delta[0];
-    let ny = body[0][1] + delta[1];
-    if (session.snakeWrap) {
-      nx = (nx + grid) % grid;
-      ny = (ny + grid) % grid;
-    } else if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) {
-      const score = session.snakeScore ?? 0;
-      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      endChatSession(chatId);
-      return `💥 Hit the wall! *Game Over* · Final Score: *${score}*${lb}`;
+    let ateCount = 0;
+
+    for (const delta of steps) {
+      let nx = body[0][0] + delta[0];
+      let ny = body[0][1] + delta[1];
+      if (session.snakeWrap) {
+        nx = (nx + grid) % grid;
+        ny = (ny + grid) % grid;
+      } else if (nx < 0 || nx >= grid || ny < 0 || ny >= grid) {
+        const score = session.snakeScore ?? 0;
+        const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+        endChatSession(chatId);
+        return `💥 Hit the wall! *Game Over* · Final Score: *${score}*${lb}`;
+      }
+      if (body.some(([bx, by]) => bx === nx && by === ny)) {
+        const score = session.snakeScore ?? 0;
+        const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+        endChatSession(chatId);
+        return `💥 Ran into tail! *Game Over* · Final Score: *${score}*${lb}`;
+      }
+      body.unshift([nx, ny]);
+      const food = session.snakeFood!;
+      if (nx === food[0] && ny === food[1]) {
+        session.snakeScore = (session.snakeScore ?? 0) + 10;
+        actor.score += 10;
+        ateCount += 1;
+        session.snakeFood = [Math.floor(Math.random() * grid), Math.floor(Math.random() * grid)];
+        if (session.snakeSnackMode) {
+          session.snakeSnackIcon = SNACK_ICONS[Math.floor(Math.random() * SNACK_ICONS.length)];
+        }
+      } else {
+        body.pop();
+      }
     }
-    if (body.some(([bx, by]) => bx === nx && by === ny)) {
-      const score = session.snakeScore ?? 0;
-      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
-      endChatSession(chatId);
-      return `💥 Ran into tail! *Game Over* · Final Score: *${score}*${lb}`;
+
+    const icon = session.snakeSnackIcon || '🍎';
+    const eatNote = ateCount > 0 ? ` · 🍽️ *+${ateCount * 10} pts!*` : '';
+    return `${session.snakeSnackMode ? '🍔' : '🐲'} *Score: ${session.snakeScore}* (${steps.length} step${steps.length > 1 ? 's' : ''} by *${actor.name}*${eatNote} · ⏱️ 30s)\n${renderSnakeBoard(body, session.snakeFood!, grid, icon)}\nReply \`up\`, \`down\`, \`left\`, \`right\` or \`up×3\`, \`right×4\`.`;
+  }
+
+  if (session.engine === 'miner') {
+    const size = session.minerSize!;
+    const grid = session.minerGrid!;
+    const pos = session.minerPos!;
+    let steps = parseDirectionSteps(trimmed);
+    const coordMatch = trimmed.match(/^(\d+)\s+(\d+)$/);
+    if (!steps && coordMatch) {
+      const tx = Number(coordMatch[2]) - 1;
+      const ty = Number(coordMatch[1]) - 1;
+      if (tx >= 0 && tx < size && ty >= 0 && ty < size) {
+        pos[0] = tx;
+        pos[1] = ty;
+        steps = [[0, 0]];
+      }
     }
-    body.unshift([nx, ny]);
-    if (nx === food[0] && ny === food[1]) {
-      session.snakeScore = (session.snakeScore ?? 0) + 10;
-      actor.score += 10;
-      session.snakeFood = [Math.floor(Math.random() * grid), Math.floor(Math.random() * grid)];
-      if (session.snakeSnackMode) {
-        session.snakeSnackIcon = SNACK_ICONS[Math.floor(Math.random() * SNACK_ICONS.length)];
+    if (!steps) return null;
+
+    const events: string[] = [];
+    for (const delta of steps) {
+      const nx = Math.max(0, Math.min(size - 1, pos[0] + delta[0]));
+      const ny = Math.max(0, Math.min(size - 1, pos[1] + delta[1]));
+      pos[0] = nx;
+      pos[1] = ny;
+      const cell = grid[ny * size + nx];
+      if (!cell.dug) {
+        cell.dug = true;
+        if (cell.kind === 'diamond') {
+          session.minerScore = (session.minerScore ?? 0) + 60;
+          actor.score += 60;
+          events.push('💎 Diamond (+60)');
+        } else if (cell.kind === 'gold') {
+          session.minerScore = (session.minerScore ?? 0) + 25;
+          actor.score += 25;
+          events.push('🪙 Gold (+25)');
+        } else if (cell.kind === 'bomb') {
+          session.minerLives = (session.minerLives ?? 3) - 1;
+          events.push('💥 Bomb! (-1 ❤️)');
+          if ((session.minerLives ?? 0) <= 0) {
+            const finalScore = session.minerScore ?? 0;
+            const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+            endChatSession(chatId);
+            return `${renderMinerBoard(grid, size, pos)}\n\n💥 *SHAFT COLLAPSED!* Final Score: *${finalScore}*${lb}`;
+          }
+        }
+        if ((session.minerScore ?? 0) >= (session.minerTarget ?? 150)) {
+          const finalScore = session.minerScore ?? 0;
+          const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+          endChatSession(chatId);
+          return `${renderMinerBoard(grid, size, pos)}\n\n🏆 *MOTHERLODE VICTORY!* *${actor.name}* hit *${finalScore}* pts!${lb}`;
+        }
+      }
+    }
+
+    return `⛏️ *Score: ${session.minerScore}/${session.minerTarget}* · ❤️ *${session.minerLives}*\n${
+      events.length > 0 ? `✨ ${events.join(' · ')}\n` : ''
+    }${renderMinerBoard(grid, size, pos)}\n\nReply \`up/down/left/right\`, \`right×2\`, or \`row col\`.`;
+  }
+
+  if (session.engine === 'aircraft') {
+    const lanes = session.airLanes!;
+    let jetLane = session.airJetLane!;
+    const enemies = session.airEnemies!;
+    let acted = false;
+    let shotFired = false;
+
+    const tokens = lower.replace(/×/g, ' ').split(/[\s,]+/).filter(Boolean);
+    if (/^[1-9]$/.test(trimmed)) {
+      const targetLane = Number(trimmed) - 1;
+      if (targetLane >= 0 && targetLane < lanes) {
+        jetLane = targetLane;
+        shotFired = true;
+        acted = true;
       }
     } else {
-      body.pop();
+      for (const tok of tokens) {
+        if (tok === 'left' || tok === 'l' || tok === 'a') {
+          jetLane = Math.max(0, jetLane - 1);
+          acted = true;
+        } else if (tok === 'right' || tok === 'r' || tok === 'd') {
+          jetLane = Math.min(lanes - 1, jetLane + 1);
+          acted = true;
+        } else if (tok === 'fire' || tok === 'shoot' || tok === 'f' || tok === 'up' || tok === 'w' || tok === 'space') {
+          shotFired = true;
+          acted = true;
+        } else if (tok === 'center' || tok === 'mid' || tok === 'c') {
+          jetLane = Math.floor(lanes / 2);
+          shotFired = true;
+          acted = true;
+        }
+      }
     }
-    const icon = session.snakeSnackIcon || '🍎';
-    return `${session.snakeSnackMode ? '🍔' : '🐲'} *Score: ${session.snakeScore}* (Move by *${actor.name}* · ⏱️ 30s)\n${renderSnakeBoard(body, session.snakeFood!, grid, icon)}\nReply \`w/a/s/d\` or \`up/down/left/right\`.`;
+    if (!acted) return null;
+    session.airJetLane = jetLane;
+
+    const notes: string[] = [];
+    if (shotFired) {
+      const targetIdx = enemies
+        .map((e, i) => ({ e, i }))
+        .filter(({ e }) => e.lane === jetLane && e.kind !== 'star')
+        .sort((a, b) => b.e.row - a.e.row)[0]?.i;
+      if (targetIdx !== undefined) {
+        const hit = enemies[targetIdx];
+        hit.hp -= 1;
+        if (hit.hp <= 0) {
+          const pts = hit.kind === 'bomber' ? 60 : 35;
+          session.airScore = (session.airScore ?? 0) + pts;
+          session.airKills = (session.airKills ?? 0) + 1;
+          actor.score += pts;
+          enemies.splice(targetIdx, 1);
+          notes.push(`🎯 Destroyed ${hit.kind === 'bomber' ? '💣 Bomber' : '🛸 Drone'} (+${pts})`);
+        } else {
+          notes.push('💥 Hit bomber armor!');
+        }
+      } else {
+        notes.push('🔫 Laser fired!');
+      }
+    }
+
+    // Advance enemies 1 row & resolve bottom row
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      enemies[i].row += 1;
+      if (enemies[i].row >= 5) {
+        const en = enemies[i];
+        enemies.splice(i, 1);
+        if (en.lane === jetLane) {
+          if (en.kind === 'star') {
+            session.airScore = (session.airScore ?? 0) + 50;
+            session.airShields = Math.min(5, (session.airShields ?? 3) + 1);
+            actor.score += 50;
+            notes.push('⭐ Star Shield +1!');
+          } else {
+            session.airShields = (session.airShields ?? 3) - 1;
+            notes.push('💥 Hull Hit! (-1 🛡️)');
+            if ((session.airShields ?? 0) <= 0) {
+              const finalScore = session.airScore ?? 0;
+              const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+              endChatSession(chatId);
+              return `${renderAircraftBoard(lanes, jetLane, enemies)}\n\n💥 *MAYDAY — JET DOWN!* Final Score: *${finalScore}*${lb}`;
+            }
+          }
+        }
+      }
+    }
+
+    const nextWave = Math.min(session.airMaxWaves ?? 6, 1 + Math.floor((session.airKills ?? 0) / 3));
+    session.airWave = nextWave;
+    if ((session.airKills ?? 0) >= (session.airMaxWaves ?? 6) * 3) {
+      const finalScore = session.airScore ?? 0;
+      const lb = session.mode === 'multiplayer' ? `\n\n${formatLeaderboard(session.players)}` : '';
+      endChatSession(chatId);
+      return `${renderAircraftBoard(lanes, jetLane, enemies)}\n\n🏆 *SKY SECTOR CLEARED!* Final Score: *${finalScore}*${lb}`;
+    }
+
+    if (enemies.length < 4) {
+      enemies.push(spawnAircraftEnemy(lanes, nextWave));
+    }
+
+    return `✈️ *Wave ${session.airWave}/${session.airMaxWaves}* · Score: *${session.airScore}* · 🛡️ *${session.airShields}*\n${
+      notes.length > 0 ? `${notes.join(' · ')}\n` : ''
+    }${renderAircraftBoard(lanes, jetLane, enemies)}\n\nReply \`left\`, \`right\`, \`fire\`, or lane *1-${lanes}*.`;
   }
 
   if (session.engine === 'football') {
@@ -1855,10 +2197,10 @@ export function handleChatGameCommand(
     }
 
     const spotlightSlugs = [
+      'miner-gold',
+      'aircraft-ace',
       'football-striker',
-      'football-worldcup',
       'dice-casino',
-      'dice-lucky7',
       'snake-snack',
       'snake-nigerian-feast',
       'snake-classic',
@@ -1897,49 +2239,117 @@ export function handleChatGameCommand(
       .map((g) => `${emojiNum(g.id)} *${g.title}* ➜ \`${prefix}start ${g.slug}\` · \`${prefix}mp ${g.slug}\``)
       .join('\n');
 
-    return `🎮 *WASBOT.io 3D & WhatsApp Arcade (${GAMES_CATALOG.length} Games · 16 Engines)*
+    return `🎮 *WASBOT.io 3D & WhatsApp Arcade (${GAMES_CATALOG.length} Games · 18 Engines)*
 ${catSummary}
 
 *🌟 Top Picks Across Every Game Type:*
 ${spotlightList}
-• 🔗 *Word Chain Game* ➜ \`${prefix}wcg\` (or \`${prefix}mp wcg\`)
-• 🎯 *Guess 1–100* ➜ \`${prefix}guess\` (or \`${prefix}mp guess\`)
+• 🎲 *Random Game:* \`${prefix}random\` · ✨ *Auto-Generate Game:* \`${prefix}autogen\`
+• 🔗 *Word Chain Game* ➜ \`${prefix}wcg\` · 🎯 *Guess 1–100* ➜ \`${prefix}guess\`
 
 *Browse ALL ${GAMES_CATALOG.length} Games on WhatsApp:*
 • \`${prefix}games all\` — List all ${GAMES_CATALOG.length} games in one message
 • \`${prefix}games 1\` .. \`${prefix}games ${totalPages}\` — Browse page by page
-• \`${prefix}games <category>\` — Filter (\`sports\`, \`casino\`, \`snack\`, \`spelling\`, \`nigeria\`, \`word\`, \`math\`, \`trivia\`, \`arcade\`, \`board\`)`;
+• \`${prefix}games <category|easy|mid|hard>\` — Filter (\`miner\`, \`aircraft\`, \`sports\`, \`casino\`, \`snack\`, \`spelling\`, \`nigeria\`, \`word\`)`;
+  }
+
+  const parseLaunchFlags = (rawTokens: string[]) => {
+    let isMp = false;
+    let isSkip = false;
+    let level: GameLevel | null = null;
+    const kept: string[] = [];
+    for (const tok of rawTokens) {
+      const low = tok.toLowerCase();
+      if (low === 'mp' || low === 'multi' || low === 'multiplayer') {
+        isMp = true;
+      } else if (low === 'skip' || low === 'now' || low === 'direct' || low === 'instant') {
+        isSkip = true;
+      } else {
+        const lv = parseGameLevelInput(low);
+        if (lv && !level) {
+          level = lv;
+        } else {
+          kept.push(tok);
+        }
+      }
+    }
+    return { isMp, isSkip, level, kept };
+  };
+
+  if (cleanCmd === 'random' || cleanCmd === 'randomgame' || cleanCmd === 'randgame') {
+    const { isMp, isSkip, level } = parseLaunchFlags(trimmed ? trimmed.split(/\s+/) : []);
+    const pool = level
+      ? GAMES_CATALOG.filter((g) => normalizeGameLevel(g.difficulty) === level)
+      : GAMES_CATALOG;
+    const pick = pool[Math.floor(Math.random() * pool.length)] || GAMES_CATALOG[0];
+    const configuredPick = level
+      ? { ...pick, variantConfig: applyDifficultyToConfig(pick.engine, pick.variantConfig, level) }
+      : pick;
+    return `🎲 *Random Pick:* *${configuredPick.title}*\n\n${startGameSession(
+      chatId,
+      configuredPick,
+      null,
+      prefix,
+      isMp,
+      senderId,
+      senderName,
+      undefined,
+      isSkip
+    )}`;
+  }
+
+  if (cleanCmd === 'autogen' || cleanCmd === 'autogame' || cleanCmd === 'generate' || cleanCmd === 'creategame') {
+    const { isMp, isSkip, level, kept } = parseLaunchFlags(trimmed ? trimmed.split(/\s+/) : []);
+    const engMatch = kept[0] ? findGame(kept[0])?.engine : null;
+    const autoGame = generateAutoGame({ level, engine: (engMatch || null) as GameEngineType | null });
+    return `✨ *Auto-Generated Game:* *${autoGame.title}*\n\n${startGameSession(
+      chatId,
+      autoGame,
+      null,
+      prefix,
+      isMp,
+      senderId,
+      senderName,
+      undefined,
+      isSkip
+    )}`;
   }
 
   if (cleanCmd === 'mp' || cleanCmd === 'multi' || cleanCmd === 'lobby') {
     if (!trimmed) {
-      return `👥 *Unlimited Multiplayer Mode (40s Countdown · 30s Turn Clock)*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp football\` (3D Penalty Shootout)\n• \`${prefix}mp dicecasino\` (3D Dice Casino)\n• \`${prefix}mp spelling yoruba\` (Nigerian & World Spelling)\n• \`${prefix}mp wordcross nigeria\` (Words Cross)\n• \`${prefix}mp snack\` (Snack Dash)\n• \`${prefix}mp ttt-classic\` (Tic Tac Toe)`;
+      return `👥 *Unlimited Multiplayer Mode (40s Countdown · 30s Turn Clock)*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp miner\` (⛏️ Gold Rush Miner)\n• \`${prefix}mp aircraft\` (✈️ Sky Striker Jet)\n• \`${prefix}mp football\` (⚽ 3D Penalty Shootout)\n• \`${prefix}mp dicecasino\` (🎲 3D Dice Casino)\n• \`${prefix}mp spelling yoruba\` (🐝 Nigerian & World Spelling)\n• \`${prefix}mp snack\` (🍔 Snack Dash)`;
     }
-    const tokens = trimmed.split(/\s+/);
-    if (tokens[0].toLowerCase() === 'wcg') return startGameSession(chatId, null, 'wcg', prefix, true, senderId, senderName);
-    if (tokens[0].toLowerCase() === 'guess') return startGameSession(chatId, null, 'guess', prefix, true, senderId, senderName);
-    if (tokens[0].toLowerCase() === 'spelling' || tokens[0].toLowerCase() === 'spell') {
-      const lang = tokens[1] || 'world';
+    const { isSkip, level, kept } = parseLaunchFlags(trimmed.split(/\s+/));
+    const queryStr = kept.join(' ');
+    if (kept[0]?.toLowerCase() === 'wcg') return startGameSession(chatId, null, 'wcg', prefix, true, senderId, senderName, undefined, isSkip);
+    if (kept[0]?.toLowerCase() === 'guess') return startGameSession(chatId, null, 'guess', prefix, true, senderId, senderName, undefined, isSkip);
+    if (kept[0]?.toLowerCase() === 'spelling' || kept[0]?.toLowerCase() === 'spell') {
+      const lang = kept[1] || 'world';
       const found = findGame(`spelling-${lang}`) || findGame('spelling-world')!;
-      return startGameSession(chatId, found, null, prefix, true, senderId, senderName, lang);
+      return startGameSession(chatId, found, null, prefix, true, senderId, senderName, lang, isSkip);
     }
-    if (tokens[0].toLowerCase() === 'wordcross' || tokens[0].toLowerCase() === 'crossword') {
-      const lang = tokens[1] || 'world';
+    if (kept[0]?.toLowerCase() === 'wordcross' || kept[0]?.toLowerCase() === 'crossword') {
+      const lang = kept[1] || 'world';
       const found = findGame(`wordcross-${lang}`) || findGame('wordcross-world')!;
-      return startGameSession(chatId, found, null, prefix, true, senderId, senderName, lang);
+      return startGameSession(chatId, found, null, prefix, true, senderId, senderName, lang, isSkip);
     }
-    const found = findGame(trimmed);
-    if (!found) return `Game "${trimmed}" not found. Send \`${prefix}games\` to browse all ${GAMES_CATALOG.length}.`;
-    return startGameSession(chatId, found, null, prefix, true, senderId, senderName);
+    const found = findGame(queryStr);
+    if (!found) return `Game "${queryStr || trimmed}" not found. Send \`${prefix}games\` to browse all ${GAMES_CATALOG.length}.`;
+    const tuned = level
+      ? { ...found, variantConfig: applyDifficultyToConfig(found.engine, found.variantConfig, level) }
+      : found;
+    return startGameSession(chatId, tuned, null, prefix, true, senderId, senderName, undefined, isSkip);
   }
 
   if (cleanCmd === 'start' || cleanCmd === 'play') {
     if (!trimmed) {
       return `🎮 *Start Any of ${GAMES_CATALOG.length} Games!* (⏱️ 30s Quick-Play)
-• Solo vs Bot: \`${prefix}start <game>\`
+• Solo vs Bot: \`${prefix}start <game> [easy|mid|hard] [skip]\`
 • *Unlimited Multiplayer (40s \`${prefix}enter\`):* \`${prefix}mp <game>\` or \`${prefix}start <game> mp\`
+• Random / Auto-Gen: \`${prefix}random\` · \`${prefix}autogen\`
 
-*Featured New Games:*
+*Featured Games:*
+• \`${prefix}start miner\` · \`${prefix}start aircraft\` (⛏️ Gold Miner & ✈️ Sky Jet)
 • \`${prefix}start football\` · \`${prefix}mp football\` (⚽ Penalty Shootout)
 • \`${prefix}start dicecasino\` · \`${prefix}mp dicecasino\` (🎰 3D Dice Casino)
 • \`${prefix}start snack\` · \`${prefix}start snake-nigerian-feast\` (🍔 Snack Feast)
@@ -1949,29 +2359,63 @@ ${spotlightList}
 Browse all ${GAMES_CATALOG.length}: \`${prefix}games\``;
     }
 
-    const tokens = trimmed.split(/\s+/);
-    const lastToken = tokens[tokens.length - 1].toLowerCase();
-    const isMp = lastToken === 'mp' || lastToken === 'multi' || lastToken === 'multiplayer';
-    const cleanTokens = isMp ? tokens.slice(0, -1) : tokens;
-    const gameQuery = cleanTokens.join(' ');
+    const { isMp, isSkip, level, kept } = parseLaunchFlags(trimmed.split(/\s+/));
+    const gameQuery = kept.join(' ');
     if (!gameQuery) return `Specify a game after \`${prefix}start\` (e.g. \`${prefix}start football mp\`).`;
 
-    const first = cleanTokens[0]?.toLowerCase();
+    const first = kept[0]?.toLowerCase();
+    if (first === 'random' || first === 'any' || gameQuery.toLowerCase() === 'random game') {
+      const pool = level
+        ? GAMES_CATALOG.filter((g) => normalizeGameLevel(g.difficulty) === level)
+        : GAMES_CATALOG;
+      const pick = pool[Math.floor(Math.random() * pool.length)] || GAMES_CATALOG[0];
+      const configuredPick = level
+        ? { ...pick, variantConfig: applyDifficultyToConfig(pick.engine, pick.variantConfig, level) }
+        : pick;
+      return `🎲 *Random Pick:* *${configuredPick.title}*\n\n${startGameSession(
+        chatId,
+        configuredPick,
+        null,
+        prefix,
+        isMp,
+        senderId,
+        senderName,
+        undefined,
+        isSkip
+      )}`;
+    }
+    if (first === 'autogen' || first === 'auto' || first === 'generate') {
+      const autoGame = generateAutoGame({ level });
+      return `✨ *Auto-Generated Game:* *${autoGame.title}*\n\n${startGameSession(
+        chatId,
+        autoGame,
+        null,
+        prefix,
+        isMp,
+        senderId,
+        senderName,
+        undefined,
+        isSkip
+      )}`;
+    }
     if (first === 'spelling' || first === 'spell') {
-      const lang = cleanTokens[1] || 'world';
+      const lang = kept[1] || 'world';
       const found = findGame(`spelling-${lang}`) || findGame('spelling-world')!;
-      return startGameSession(chatId, found, null, prefix, isMp, senderId, senderName, lang);
+      return startGameSession(chatId, found, null, prefix, isMp, senderId, senderName, lang, isSkip);
     }
     if (first === 'wordcross' || first === 'crossword') {
-      const lang = cleanTokens[1] || 'world';
+      const lang = kept[1] || 'world';
       const found = findGame(`wordcross-${lang}`) || findGame('wordcross-world')!;
-      return startGameSession(chatId, found, null, prefix, isMp, senderId, senderName, lang);
+      return startGameSession(chatId, found, null, prefix, isMp, senderId, senderName, lang, isSkip);
     }
     const found = findGame(gameQuery);
     if (!found) {
       return `Game "${gameQuery}" not found. Send \`${prefix}games\` to list all ${GAMES_CATALOG.length} games.`;
     }
-    return startGameSession(chatId, found, null, prefix, isMp, senderId, senderName);
+    const tuned = level
+      ? { ...found, variantConfig: applyDifficultyToConfig(found.engine, found.variantConfig, level) }
+      : found;
+    return startGameSession(chatId, tuned, null, prefix, isMp, senderId, senderName, undefined, isSkip);
   }
 
   if (cleanCmd === 'move') {
@@ -1986,6 +2430,12 @@ Browse all ${GAMES_CATALOG.length}: \`${prefix}games\``;
     snack: 'snake-snack',
     snackgame: 'snake-snack',
     naijasnack: 'snake-nigerian-feast',
+    miner: 'miner-gold',
+    goldminer: 'miner-gold',
+    aircraft: 'aircraft-ace',
+    jet: 'aircraft-ace',
+    plane: 'aircraft-ace',
+    fighter: 'aircraft-ace',
     football: 'football-striker',
     soccer: 'football-striker',
     penalty: 'football-striker',
@@ -2015,9 +2465,8 @@ Browse all ${GAMES_CATALOG.length}: \`${prefix}games\``;
 
   if (cleanCmd in shortcutSlugs) {
     const tokens = trimmed ? trimmed.split(/\s+/) : [];
-    const last = tokens[tokens.length - 1]?.toLowerCase();
-    const isMp = last === 'mp' || last === 'multi' || last === 'multiplayer';
-    const remaining = (isMp ? tokens.slice(0, -1) : tokens).join(' ');
+    const { isMp, isSkip, level, kept } = parseLaunchFlags(tokens);
+    const remaining = kept.join(' ');
 
     if (!isMp && remaining && chatSessions.get(chatId)?.engine === findGame(shortcutSlugs[cleanCmd])?.engine) {
       const moveRes = handleActiveGameReply(chatId, remaining, prefix, senderId, senderName);
@@ -2028,7 +2477,10 @@ Browse all ${GAMES_CATALOG.length}: \`${prefix}games\``;
         ? remaining.toLowerCase()
         : undefined;
     const game = findGame(shortcutSlugs[cleanCmd])!;
-    return startGameSession(chatId, game, null, prefix, isMp, senderId, senderName, langArg);
+    const tuned = level
+      ? { ...game, variantConfig: applyDifficultyToConfig(game.engine, game.variantConfig, level) }
+      : game;
+    return startGameSession(chatId, tuned, null, prefix, isMp, senderId, senderName, langArg, isSkip);
   }
 
   if (cleanCmd === 'wcg') {
@@ -2069,6 +2521,7 @@ function toPublicRoom(s: ChatSessionState): MultiplayerRoomPublic {
     gameSlug: s.slug,
     gameTitle: s.title,
     engine: s.engine,
+    difficulty: s.difficulty || 'Mid',
     hostName: s.hostName,
     status: s.status,
     mode: s.mode,
@@ -2081,6 +2534,7 @@ function toPublicRoom(s: ChatSessionState): MultiplayerRoomPublic {
     turnCountdownSeconds,
     boardSummary: buildPlayingBoardMessage(s, '.'),
     lastMessage: s.lastMessage || '',
+    customGame: s.gameDef?.generated ? s.gameDef : undefined,
   };
 }
 
@@ -2097,14 +2551,46 @@ export function listWebMultiplayerRooms(): MultiplayerRoomPublic[] {
 export function createWebMultiplayerRoom(
   gameSlug: string,
   hostName: string,
-  mode: 'multiplayer' | 'solo'
+  mode: 'multiplayer' | 'solo',
+  options?: {
+    difficulty?: GameLevel;
+    skipSetup?: boolean;
+    playerNames?: string[];
+    customGame?: GameDefinition;
+  }
 ): MultiplayerRoomPublic {
-  const game = findGame(gameSlug);
-  if (!game) throw new Error('Game not found');
+  const baseGame = options?.customGame || findGame(gameSlug);
+  if (!baseGame) throw new Error('Game not found');
+  const difficulty = options?.difficulty || normalizeGameLevel(baseGame.difficulty);
+  const tunedGame: GameDefinition = {
+    ...baseGame,
+    variantConfig: applyDifficultyToConfig(baseGame.engine, baseGame.variantConfig, difficulty),
+  };
+
   const roomKey = `web-room-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
   const cleanHost = hostName.trim() || 'Host';
-  startGameSession(roomKey, game, null, '.', mode === 'multiplayer', `web-${cleanHost}`, cleanHost);
+  const skipCountdown = mode === 'solo' || Boolean(options?.skipSetup);
+  startGameSession(
+    roomKey,
+    tunedGame,
+    null,
+    '.',
+    mode === 'multiplayer',
+    `web-${cleanHost.toLowerCase()}`,
+    cleanHost,
+    undefined,
+    skipCountdown
+  );
   const created = chatSessions.get(roomKey)!;
+  created.difficulty = difficulty;
+  if (options?.playerNames && options.playerNames.length > 0) {
+    for (const pName of options.playerNames) {
+      const cleanP = pName.trim();
+      if (cleanP) {
+        ensurePlayerInSession(created, `web-${cleanP.toLowerCase()}`, cleanP);
+      }
+    }
+  }
   const pub = toPublicRoom(created);
   notifyChatAndClients(roomKey, '', created);
   return pub;

@@ -187,7 +187,7 @@ _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 ⚡ *1. Core Bot, Offline Brain & Chat Tools*
 • \`${prefix}alive\` — Bot status, RAM, uptime, Offline Brain & Keep-Alive
 • \`${prefix}offline [on|off]\` — Force 100% local Offline Smart Brain mode
-• \`${prefix}clearchat\` — Clear active chat game & deleted caches
+• \`${prefix}clear\` / \`${prefix}clearchat\` — Clear chat messages only (keeps bot & games active)
 • \`${prefix}list\` · \`${prefix}help\` · \`${prefix}afk <reason|off>\`
 
 🎮 *2. WASBOT GAMES TAB (${GAMES_CATALOG.length} Live Games)*

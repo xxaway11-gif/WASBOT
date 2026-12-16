@@ -99,7 +99,7 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'time', aliases: ['tz', 'utc'], category: 'Utilities & Productivity', usage: 'time [city]', description: 'Check current UTC and local ISO timestamps.' },
   { cmd: 'color', aliases: ['hexcolor'], category: 'Utilities & Productivity', usage: 'color', description: 'Generate a random curated hex + RGB palette swatch.' },
   { cmd: 'profile', aliases: ['me'], category: 'Utilities & Productivity', usage: 'profile', description: 'View your bot session profile and active stats.' },
-  { cmd: 'clear', aliases: ['cls'], category: 'Utilities & Productivity', usage: 'clear', description: 'Clear active chat game or temporary session state.' },
+  { cmd: 'clear', aliases: ['cls', 'clearchat', 'wipechat'], category: 'Utilities & Productivity', usage: 'clear', description: 'Clear WhatsApp chat messages only while keeping the bot, plugins & games active.' },
 
   // Quick Game & Unlimited Multiplayer Shortcuts
   { cmd: 'start', aliases: ['s', 'play'], category: 'Games & Arcade', usage: 'start <name|slug|#> [mp]', description: 'Start any of 108 games solo vs bot or add "mp" for unlimited multiplayer.' },
