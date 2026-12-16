@@ -205,14 +205,17 @@ export default function App() {
     return data.reply;
   };
 
-  const handleConnectQR = async () => {
-    const data = await postJson<{ state: WhatsAppPublicState }>('/api/whatsapp/connect-qr');
+  const handleConnectQR = async (companionMode: 'android' | 'web' = 'android') => {
+    const data = await postJson<{ state: WhatsAppPublicState }>('/api/whatsapp/connect-qr', {
+      companionMode,
+    });
     setWhatsapp(data.state);
   };
 
-  const handleConnectPhone = async (phoneNumber: string) => {
+  const handleConnectPhone = async (phoneNumber: string, companionMode: 'android' | 'web' = 'android') => {
     const data = await postJson<{ state: WhatsAppPublicState }>('/api/whatsapp/connect-phone', {
       phoneNumber,
+      companionMode,
     });
     setWhatsapp(data.state);
   };

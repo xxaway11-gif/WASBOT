@@ -467,9 +467,10 @@ async function bootstrap() {
   });
 
   // WhatsApp Connection Routes
-  app.post('/api/whatsapp/connect-qr', async (_req, res) => {
+  app.post('/api/whatsapp/connect-qr', async (req, res) => {
     try {
-      const state = await botManager.connectWithQR();
+      const companionMode = req.body?.companionMode === 'web' ? 'web' : 'android';
+      const state = await botManager.connectWithQR(companionMode);
       res.json({ ok: true, state });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'QR start failed' });
@@ -479,7 +480,8 @@ async function bootstrap() {
   app.post('/api/whatsapp/connect-phone', async (req, res) => {
     try {
       const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
-      const state = await botManager.connectWithPhone(phoneNumber);
+      const companionMode = req.body?.companionMode === 'web' ? 'web' : 'android';
+      const state = await botManager.connectWithPhone(phoneNumber, companionMode);
       res.json({ ok: true, state });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Pairing failed' });
@@ -508,6 +510,10 @@ async function bootstrap() {
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Restore failed' });
     }
+  });
+
+  app.get('/api/whatsapp/vv-diag', (_req, res) => {
+    res.json({ ok: true, diag: botManager.getVvDiagnostics() });
   });
 
   // Plugins & Bot Config Routes

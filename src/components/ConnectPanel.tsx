@@ -4,8 +4,8 @@ import { QrCode, Smartphone, Unplug, KeyRound, Copy, Check, RefreshCw } from 'lu
 
 interface ConnectPanelProps {
   whatsapp: WhatsAppPublicState;
-  onConnectQR: () => Promise<void>;
-  onConnectPhone: (phone: string) => Promise<void>;
+  onConnectQR: (companionMode: 'android' | 'web') => Promise<void>;
+  onConnectPhone: (phone: string, companionMode: 'android' | 'web') => Promise<void>;
   onDisconnect: () => Promise<void>;
   onUpdateSettings: (opts: { prefix?: string; botMode?: 'public' | 'private'; afkReason?: string | null }) => Promise<void>;
   onExportSession: () => Promise<string>;
@@ -21,7 +21,8 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
   onExportSession,
   onRestoreSession,
 }) => {
-  const [method, setMethod] = useState<'qr' | 'phone' | 'session'>('qr');
+  const [method, setMethod] = useState<'qr' | 'phone' | 'session'>('phone');
+  const [companionMode, setCompanionMode] = useState<'android' | 'web'>('android');
   const [phoneInput, setPhoneInput] = useState('');
   const [sessionInput, setSessionInput] = useState('');
   const [exportedSession, setExportedSession] = useState<string | null>(null);
@@ -38,7 +39,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await onConnectQR();
+      await onConnectQR(companionMode);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to generate QR code');
     } finally {
@@ -51,7 +52,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await onConnectPhone(phoneInput);
+      await onConnectPhone(phoneInput, 'web');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to request pairing code');
     } finally {
@@ -187,10 +188,54 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
             </div>
           )}
 
+          {whatsapp.connectionState !== 'connected' && method === 'qr' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70">
+              <div className="text-xs">
+                <div className="font-semibold text-slate-900 dark:text-white">
+                  QR Device Profile
+                </div>
+                <div className="text-slate-500 dark:text-slate-400">
+                  {companionMode === 'android'
+                    ? 'Android Companion (.vv View-Once keys · Regular WhatsApp only).'
+                    : 'Chrome Web (works on all accounts including WhatsApp Business).'}
+                </div>
+              </div>
+              <div className="inline-flex p-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCompanionMode('android')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                    companionMode === 'android'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Android (.vv)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompanionMode('web')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                    companionMode === 'web'
+                      ? 'bg-slate-900 dark:bg-slate-700 text-white'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Chrome Web
+                </button>
+              </div>
+            </div>
+          )}
+
           {whatsapp.connectionState === 'connected' ? (
             <div className="p-6 rounded-xl border border-emerald-500/30 bg-emerald-500/10 flex flex-col gap-3">
-              <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                Active WhatsApp Session
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  Active WhatsApp Session
+                </div>
+                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-200">
+                  {whatsapp.companionMode === 'android' ? 'Android Companion (.vv Ready)' : 'Chrome Web Mode'}
+                </span>
               </div>
               <div className="text-xl font-display font-bold text-slate-900 dark:text-white">
                 {whatsapp.userName || 'Linked Account'}
@@ -198,6 +243,11 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
               <div className="text-xs font-mono text-slate-600 dark:text-slate-300">
                 JID: {whatsapp.userJid || 'Authenticated'}
               </div>
+              {whatsapp.companionMode === 'web' && (
+                <div className="text-xs text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2.5">
+                  Linked in Chrome Web mode — WhatsApp withholds View-Once keys from Web sessions. Unlink and re-link in <strong>Android (.vv)</strong> mode to unlock View-Once photos/videos.
+                </div>
+              )}
               <p className="text-xs text-slate-600 dark:text-slate-300">
                 Incoming messages matching prefix <code className="font-mono font-bold">{whatsapp.prefix}</code> are routed live to your enabled plugins, 108 games, and Gemini AI.
               </p>

@@ -68,6 +68,7 @@ export interface ProtectionAndSyncState {
 export interface WhatsAppPublicState {
   connectionState: ConnectionState;
   mode: 'qr' | 'phone' | null;
+  companionMode?: 'android' | 'web';
   qrDataUrl: string | null;
   pairingCode: string | null;
   phoneNumber: string | null;
