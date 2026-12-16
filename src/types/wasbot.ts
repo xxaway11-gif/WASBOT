@@ -84,6 +84,7 @@ export interface WhatsAppPublicState {
   logs: BotLogEntry[];
   startedAt: string;
   sessionAvailable: boolean;
+  envSessionConfigured?: boolean;
   protection?: ProtectionAndSyncState;
 }
 

@@ -15,3 +15,5 @@ services:
         value: "."
       - key: GEMINI_API_KEY
         sync: false
+      - key: SESSION_ID
+        sync: false

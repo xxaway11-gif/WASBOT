@@ -42,6 +42,7 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'getjids', aliases: ['jids', 'listjids'], category: 'Levanter Group & Admin', usage: 'getjids', description: 'Fetch and list all active WhatsApp group and chat JIDs.' },
   { cmd: 'setabout', aliases: ['setbio', 'bio2'], category: 'Levanter Group & Admin', usage: 'setabout <text>', description: 'Update your WhatsApp profile About / Bio text.' },
   { cmd: 'setstatus', aliases: ['statusset', 'story'], category: 'Levanter Group & Admin', usage: 'setstatus <text>', description: 'Post a WhatsApp Status text update to status@broadcast.' },
+  { cmd: 'session', aliases: ['getsession', 'sessionid'], category: 'Levanter Group & Admin', usage: 'session', description: 'Send your compact WASBOT2~ SESSION_ID privately to your DM for automatic Render reconnects.' },
   { cmd: 'vv', aliases: ['viewonce', 'readviewonce', 'vb'], category: 'Levanter Group & Admin', usage: 'vv (reply view-once)', description: 'Unwrap and re-send a replied View-Once photo, video, or audio.' },
   { cmd: 'vv2', aliases: ['viewonce2'], category: 'Levanter Group & Admin', usage: 'vv2 (reply view-once)', description: 'Unlock a replied View-Once photo, video, or audio and send privately to your DM.' },
   { cmd: 'vv3', aliases: ['save'], category: 'Levanter Group & Admin', usage: 'vv3 (reply media)', description: 'Save replied media or View-Once as a downloadable document to your DM.' },

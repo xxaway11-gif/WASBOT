@@ -696,11 +696,14 @@ async function bootstrap() {
   server.listen(PORT, '0.0.0.0', () => {
     keepAlive.start();
     console.log(`WASBOT.io listening on http://0.0.0.0:${PORT}`);
+    void botManager.autoBootSession().catch((err) => {
+      console.warn('[WASBOT] Auto-boot session warning:', err instanceof Error ? err.message : err);
+    });
   });
 
   const shutdown = () => {
     keepAlive.stop();
-    void botManager.disconnect(false).finally(() => process.exit(0));
+    void botManager.shutdownGracefully().finally(() => process.exit(0));
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

@@ -287,18 +287,31 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
               )}
 
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                On your phone: Linked Devices -&gt; Link a Device -&gt; Tap &ldquo;Link with phone number instead&rdquo; at the bottom. Note: QR Code links as an Android Companion with full View-Once (<code className="font-mono">.vv</code>) key delivery, while phone-code links as a Web session.
+                On your phone: Linked Devices -&gt; Link a Device -&gt; Tap &ldquo;Link with phone number instead&rdquo; at the bottom. If WhatsApp rate-limits phone pairing on your server IP, use the QR Code tab instead.
               </p>
             </form>
           ) : (
             <div className="flex flex-col gap-4">
+              <div className="p-3.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-xs text-slate-700 dark:text-slate-200 flex flex-col gap-1.5">
+                <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  {whatsapp.envSessionConfigured
+                    ? 'Auto-Sync Enabled (SESSION_ID detected in Environment)'
+                    : 'Zero-Reconnect Updates on Render (One-Time Setup)'}
+                </div>
+                <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {whatsapp.envSessionConfigured
+                    ? 'Every future code update or Render redeploy will automatically reconnect WhatsApp using your saved SESSION_ID without scanning QR again.'
+                    : 'Pair WhatsApp once, export your SESSION_ID below (or send .session in WhatsApp), and add it as SESSION_ID in your Render Environment Variables. Every future update will auto-reconnect automatically.'}
+                </p>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-                    Portable Session ID (Render Ephemeral Safe)
+                    Portable Session ID (Render Auto-Sync)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Export your linked credentials as a compact string and restore anytime after a Render redeploy.
+                    Export your linked credentials as a compact string for Render Environment <code className="font-mono">SESSION_ID</code> or manual restore.
                   </p>
                 </div>
                 <button
@@ -320,7 +333,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                     onClick={() => copyPairingCode(exportedSession)}
                     className="px-2.5 py-1 rounded bg-slate-200 dark:bg-slate-800 text-xs font-medium shrink-0 cursor-pointer"
                   >
-                    Copy
+                    {copiedCode ? 'Copied' : 'Copy'}
                   </button>
                 </div>
               )}
@@ -335,7 +348,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                     type="text"
                     value={sessionInput}
                     onChange={(e) => setSessionInput(e.target.value)}
-                    placeholder="Paste WASBOT~... string"
+                    placeholder="Paste WASBOT2~... or WASBOT~... string"
                     className="flex-1 px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-xs text-slate-900 dark:text-white"
                   />
                   <button

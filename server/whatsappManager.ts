@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import pino from 'pino';
 import QRCode from 'qrcode';
 import {
@@ -122,6 +123,7 @@ export interface WhatsAppPublicState {
   logs: BotLogEntry[];
   startedAt: string;
   sessionAvailable: boolean;
+  envSessionConfigured?: boolean;
   protection?: ProtectionAndSyncState;
 }
 
@@ -229,6 +231,9 @@ export class WhatsAppBotManager {
   private onBroadcast: (state: WhatsAppPublicState) => void;
   private onMultiplayerUpdate?: (room: MultiplayerRoomPublic) => void;
   private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private isShuttingDown = false;
+  private wasAutoBooted = false;
   private welcomeSentForSession = false;
   private sentMessageIds = new Set<string>();
 
@@ -535,10 +540,21 @@ export class WhatsAppBotManager {
     this.onBroadcast = onBroadcast;
     this.onMultiplayerUpdate = onMultiplayerUpdate;
     this.prefix = (process.env.BOT_PREFIX || '.').trim() || '.';
-    this.authDir = path.join(os.tmpdir(), 'wasbot-auth');
-    this.mediaDir = path.join(os.tmpdir(), 'wasbot-media');
-    fs.mkdirSync(this.authDir, { recursive: true });
-    fs.mkdirSync(this.mediaDir, { recursive: true });
+    const customAuthDir = (process.env.WA_AUTH_DIR || '').trim();
+    const defaultDataRoot = path.join(process.cwd(), '.wasbot-data');
+    let resolvedAuthDir = customAuthDir || path.join(defaultDataRoot, 'wa-auth');
+    let resolvedMediaDir = path.join(defaultDataRoot, 'wa-media');
+    try {
+      fs.mkdirSync(resolvedAuthDir, { recursive: true });
+      fs.mkdirSync(resolvedMediaDir, { recursive: true });
+    } catch {
+      resolvedAuthDir = path.join(os.tmpdir(), 'wasbot-auth');
+      resolvedMediaDir = path.join(os.tmpdir(), 'wasbot-media');
+      fs.mkdirSync(resolvedAuthDir, { recursive: true });
+      fs.mkdirSync(resolvedMediaDir, { recursive: true });
+    }
+    this.authDir = resolvedAuthDir;
+    this.mediaDir = resolvedMediaDir;
     this.hydrateMediaVaultFromDisk();
     this.pushLog('system', 'WASBOT.io', 'Levanter-lite plugin & multiplayer router initialized.');
 
@@ -594,6 +610,7 @@ export class WhatsAppBotManager {
       logs: this.logs,
       startedAt: this.startedAt,
       sessionAvailable: fs.existsSync(credsPath),
+      envSessionConfigured: Boolean((process.env.SESSION_ID || process.env.WASBOT_SESSION_ID || '').trim()),
       protection: {
         antivv: this.isPluginOn('antivv'),
         antivvVoiceNote: this.isPluginOn('antivvoicenote'),
@@ -640,6 +657,7 @@ export class WhatsAppBotManager {
   }
 
   public async connectWithQR(): Promise<WhatsAppPublicState> {
+    this.wasAutoBooted = false;
     return this.startSocket('qr', null);
   }
 
@@ -648,10 +666,64 @@ export class WhatsAppBotManager {
     if (digits.length < 7 || digits.length > 15) {
       throw new Error('Enter a valid international phone number with country code (7-15 digits, e.g. 2349049406677).');
     }
+    this.wasAutoBooted = false;
     return this.startSocket('phone', digits);
   }
 
+  public async autoBootSession(): Promise<void> {
+    if (this.isShuttingDown || this.connectionState === 'connected' || this.connectionState === 'connecting') {
+      return;
+    }
+
+    // 1) Try existing persistent auth on disk first (survives local restarts & Render Disks)
+    const credsPath = path.join(this.authDir, 'creds.json');
+    if (fs.existsSync(credsPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(credsPath, 'utf-8')) as {
+          registered?: boolean;
+          me?: { id?: string };
+        };
+        if (parsed?.registered || parsed?.me?.id) {
+          this.wasAutoBooted = true;
+          this.pushLog('system', 'Auto-Sync', 'Found saved WhatsApp session on disk. Auto-reconnecting...');
+          await this.startSocket('qr', null, false);
+          return;
+        }
+      } catch {
+        // Fall through to SESSION_ID env var if local creds file is incomplete
+      }
+    }
+
+    // 2) Try SESSION_ID / WASBOT_SESSION_ID environment variable (survives every Render free-tier deploy!)
+    const envSession = (process.env.SESSION_ID || process.env.WASBOT_SESSION_ID || '').trim();
+    if (envSession) {
+      try {
+        this.wasAutoBooted = true;
+        this.pushLog('system', 'Auto-Sync', 'Found SESSION_ID in environment. Auto-connecting WhatsApp...');
+        await this.restoreSessionId(envSession);
+      } catch (err) {
+        this.wasAutoBooted = false;
+        this.lastError = `SESSION_ID auto-boot failed: ${err instanceof Error ? err.message : 'Invalid session'}`;
+        this.pushLog('system', 'Auto-Sync', this.lastError);
+        this.emitState();
+      }
+    }
+  }
+
+  public async shutdownGracefully(): Promise<void> {
+    this.isShuttingDown = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    await this.cleanupSocketOnly();
+  }
+
   private async cleanupSocketOnly(): Promise<void> {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.sock) {
       try {
         this.sock.ev.removeAllListeners('connection.update');
@@ -685,6 +757,7 @@ export class WhatsAppBotManager {
     this.lastError = null;
     this.reconnectAttempts = 0;
     this.welcomeSentForSession = false;
+    this.wasAutoBooted = false;
     this.sentMessageIds.clear();
     this.lastGameMsgKeyByChat.clear();
     this.gameMessageKeysByChat.clear();
@@ -707,20 +780,29 @@ export class WhatsAppBotManager {
       throw new Error('No active WhatsApp credentials found yet. Pair a device first.');
     }
     const raw = fs.readFileSync(credsPath, 'utf-8');
-    return `WASBOT~${Buffer.from(raw, 'utf-8').toString('base64')}`;
+    // Compact gzipped format fits cleanly in Render env vars & WhatsApp messages
+    const compressed = zlib.gzipSync(Buffer.from(raw, 'utf-8'));
+    return `WASBOT2~${compressed.toString('base64')}`;
   }
 
   public async restoreSessionId(sessionId: string): Promise<WhatsAppPublicState> {
-    const cleaned = sessionId.trim();
-    if (!cleaned.startsWith('WASBOT~')) {
-      throw new Error('Invalid Session ID format. Expected prefix WASBOT~...');
+    const cleaned = sessionId.trim().replace(/\s+/g, '');
+    let jsonStr = '';
+    if (cleaned.startsWith('WASBOT2~')) {
+      const b64 = cleaned.slice('WASBOT2~'.length);
+      jsonStr = zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf-8');
+    } else if (cleaned.startsWith('WASBOT~')) {
+      const b64 = cleaned.slice('WASBOT~'.length);
+      jsonStr = Buffer.from(b64, 'base64').toString('utf-8');
+    } else {
+      throw new Error('Invalid Session ID format. Expected prefix WASBOT2~... or WASBOT~...');
     }
-    const b64 = cleaned.slice('WASBOT~'.length);
-    const jsonStr = Buffer.from(b64, 'base64').toString('utf-8');
     JSON.parse(jsonStr);
+    // Start with a clean auth dir containing the restored creds.json so stale signal keys never cause Bad MAC
+    fs.rmSync(this.authDir, { recursive: true, force: true });
     fs.mkdirSync(this.authDir, { recursive: true });
     fs.writeFileSync(path.join(this.authDir, 'creds.json'), jsonStr, 'utf-8');
-    this.pushLog('system', 'WASBOT.io', 'Restored credentials from SESSION_ID. Reconnecting...');
+    this.pushLog('system', 'WASBOT.io', 'Restored credentials from SESSION_ID. Connecting...');
     return this.startSocket('qr', null, false);
   }
 
@@ -1754,7 +1836,7 @@ export class WhatsAppBotManager {
         auth: state,
         logger,
         printQRInTerminal: false,
-        browser: mode === 'phone' ? Browsers.ubuntu('Chrome') : Browsers.android('Chrome'),
+        browser: mode === 'phone' ? Browsers.ubuntu('Chrome') : Browsers.macOS('Chrome'),
         syncFullHistory: false,
         markOnlineOnConnect: true,
         placeholderResendCache: this.placeholderResendCache,
@@ -1766,10 +1848,15 @@ export class WhatsAppBotManager {
 
       this.sock = sock;
       let pairingRequested = false;
+      let credsSaveQueue = Promise.resolve();
 
-      sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('creds.update', () => {
+        credsSaveQueue = credsSaveQueue.then(() => saveCreds()).catch(() => {});
+      });
 
       sock.ev.on('connection.update', async (update) => {
+        // Ignore stale events from any previously replaced socket
+        if (this.sock !== sock) return;
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
@@ -1825,8 +1912,8 @@ export class WhatsAppBotManager {
           this.userName = sock.user?.name || 'WhatsApp Device';
           const sessionLabel =
             this.mode === 'phone'
-              ? `Web Companion (${sock.authState.creds.platform || 'Chrome'})`
-              : `Android Companion (${sock.authState.creds.platform || 'mobile'})`;
+              ? `Phone Pair (${sock.authState.creds.platform || 'Chrome'})`
+              : `QR Linked (${sock.authState.creds.platform || 'Chrome'})`;
           this.pushLog(
             'system',
             'WhatsApp',
@@ -1838,7 +1925,9 @@ export class WhatsAppBotManager {
             const selfJid = this.getSelfJid();
             if (selfJid) {
               this.knownChatJids.add(selfJid);
-              const connectMsg = `🚀 *WASBOT.io Connected!*\nYour WhatsApp bot is online with *${ALL_CAPABILITIES.length.toLocaleString()}+ commands*, *${GAMES_CATALOG.length} games*, and *Unlimited Multiplayer*.\n\n*Quick Start (with or without \`${this.prefix}\`):*\n• \`${this.prefix}menu\` — Full command menu\n• \`${this.prefix}alive\` — System & keep-alive status\n• \`${this.prefix}mp snake\` — Unlimited multiplayer (40s \`${this.prefix}enter\`)\n• \`${this.prefix}ai <question>\` — Ask Gemini AI`;
+              const connectMsg = this.wasAutoBooted
+                ? `🔄 *WASBOT.io synced & reconnected automatically!*\nYour latest update is now live — no QR scan needed.`
+                : `🚀 *WASBOT.io Connected!*\nYour WhatsApp bot is online with *${ALL_CAPABILITIES.length.toLocaleString()}+ commands*, *${GAMES_CATALOG.length} games*, and *Unlimited Multiplayer*.\n\n*Quick Start:*\n• \`${this.prefix}m <anything>\` — Chat naturally or ask me to do tasks\n• \`${this.prefix}menu\` — Full command menu\n• \`${this.prefix}session\` — Get your one-time Render \`SESSION_ID\` so future updates auto-connect`;
               try {
                 const sent = await sock.sendMessage(selfJid, { text: connectMsg });
                 this.trackSentMessage(sent?.key?.id);
@@ -1852,21 +1941,57 @@ export class WhatsAppBotManager {
         }
 
         if (connection === 'close') {
+          if (this.isShuttingDown) return;
           const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)
             ?.output?.statusCode;
           const loggedOut = statusCode === DisconnectReason.loggedOut;
+          const replaced = statusCode === DisconnectReason.connectionReplaced;
+          const restartRequired = statusCode === DisconnectReason.restartRequired;
+          const hasPairedCreds = Boolean(sock.authState.creds.registered || sock.authState.creds.me?.id);
 
-          if (loggedOut) {
+          if (replaced) {
+            // Another newly deployed instance (e.g. Render rolling deploy) took over this session cleanly.
+            // Do NOT reconnect so old & new containers never fight over the socket.
+            await this.cleanupSocketOnly();
+            this.connectionState = 'disconnected';
+            this.pushLog('system', 'WhatsApp', 'Session handed off to newer deployment instance (440).');
+            this.emitState();
+          } else if (restartRequired) {
+            // Expected immediately after scanning QR or entering pairing code: wait for creds.json flush, then finish connecting!
+            await credsSaveQueue;
+            if (this.isShuttingDown || this.sock !== sock) return;
+            this.connectionState = 'connecting';
+            this.qrDataUrl = null;
+            this.pairingCode = null;
+            this.lastError = null;
+            this.pushLog('system', 'WhatsApp', 'Pairing accepted — completing secure handshake (515)...');
+            this.reconnectTimer = setTimeout(() => {
+              this.reconnectTimer = null;
+              if (!this.isShuttingDown) {
+                void this.startSocket(mode, phoneDigits, false);
+              }
+            }, 400);
+          } else if (loggedOut) {
             await this.disconnect(true);
             this.lastError = 'Device logged out from WhatsApp. Link again to reconnect.';
             this.emitState();
-          } else if (this.sock === sock && this.reconnectAttempts < 3 && sock.authState.creds.registered) {
+          } else if (this.reconnectAttempts < 8 && hasPairedCreds) {
+            await credsSaveQueue;
+            if (this.isShuttingDown || this.sock !== sock) return;
             this.reconnectAttempts += 1;
-            this.pushLog('system', 'WhatsApp', `Connection dropped (${statusCode || 'network'}). Reconnecting (${this.reconnectAttempts}/3)...`);
-            setTimeout(() => {
-              void this.startSocket(mode, phoneDigits, false);
-            }, 2000);
-          } else if (this.sock === sock && !sock.authState.creds.registered && this.connectionState !== 'error') {
+            const delayMs = Math.min(15000, 2000 * this.reconnectAttempts);
+            this.pushLog(
+              'system',
+              'WhatsApp',
+              `Connection dropped (${statusCode || 'network'}). Reconnecting (${this.reconnectAttempts}/8) in ${Math.round(delayMs / 1000)}s...`
+            );
+            this.reconnectTimer = setTimeout(() => {
+              this.reconnectTimer = null;
+              if (!this.isShuttingDown) {
+                void this.startSocket(mode, phoneDigits, false);
+              }
+            }, delayMs);
+          } else if (!hasPairedCreds && this.connectionState !== 'error') {
             this.connectionState = 'disconnected';
             this.emitState();
           }
@@ -2645,6 +2770,27 @@ export class WhatsAppBotManager {
     if (cmd === 'ping' || cmd === 'p') {
       const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
       return `⚡ *Pong!* Latency: < 12ms · RAM: *${memMb} MB* · Commands: *${ALL_CAPABILITIES.length}+*`;
+    }
+
+    if (cmd === 'session' || cmd === 'getsession' || cmd === 'sessionid') {
+      try {
+        const sid = this.exportSessionId();
+        const selfJid = this.getSelfJid();
+        if (this.sock && this.connectionState === 'connected' && selfJid) {
+          const sentId = await this.sock.sendMessage(selfJid, { text: sid });
+          this.trackSentMessage(sentId?.key?.id, sentId?.key, selfJid, sentId);
+          const guide = `🔑 *Your Permanent WASBOT SESSION_ID (Sent Above)*\n\nTo make *every future update* sync automatically on Render without re-scanning QR:\n1. Copy the \`WASBOT2~...\` message right above.\n2. Open Render → your service → *Environment* → Add \`SESSION_ID\` and paste it.\n3. Save once — every future deploy will auto-connect WhatsApp automatically!`;
+          const sentGuide = await this.sock.sendMessage(selfJid, { text: guide });
+          this.trackSentMessage(sentGuide?.key?.id, sentGuide?.key, selfJid, sentGuide);
+          if (!this.isSelfChatJid(this.sock, wireJid)) {
+            return '🔑 Sent your `SESSION_ID` privately to your own DM so it stays secret.';
+          }
+          return null;
+        }
+        return sid;
+      } catch (err) {
+        return `⚠️ ${err instanceof Error ? err.message : 'Unable to export session ID yet.'}`;
+      }
     }
 
     if (cmd === 'alive' || cmd === 'a' || cmd === 'status') {
