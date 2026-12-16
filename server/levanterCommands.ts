@@ -195,6 +195,7 @@ _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 • \`${prefix}start <game> [easy|mid|hard] [skip]\` — Pre-game Setup (or skip straight in)
 • \`${prefix}random [easy|mid|hard]\` · \`${prefix}autogen [level]\` — Random or Auto-Generated Game
 • \`${prefix}mp <game>\` — *Multi-User Setup & Lobby* (\`${prefix}enter\` · \`${prefix}go\`)
+• \`${prefix}setgametimer <sec>\` · \`${prefix}offgametimer\` · \`${prefix}ongametimer\` — Turn timer controls
 • _Snake Pro:_ Reply \`up×3\`, \`right×4\`, \`up×2 right×3\`, or \`up\`
 
 🛡️ *3. Privacy, Anti-VV, Anti-Block & Chat Sync*

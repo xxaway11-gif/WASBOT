@@ -117,6 +117,9 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'dicecasino', aliases: ['casino', 'rolldice'], category: 'Games & Arcade', usage: 'dicecasino [mp]', description: 'Play 3D Dice Casino Royale (Low, Lucky 7, High, Doubles).' },
   { cmd: 'wordcross', aliases: ['crossword'], category: 'Games & Arcade', usage: 'wordcross [nigeria|world] [mp]', description: 'Play intersecting Words Cross across global & Nigerian languages.' },
   { cmd: 'spelling', aliases: ['spell', 'yoruba', 'igbo', 'hausa', 'pidgin'], category: 'Games & Arcade', usage: 'spelling [language] [mp]', description: 'Play Spelling Bee in all world languages including Yoruba, Igbo, Hausa & Pidgin.' },
+  { cmd: 'setgametimer', aliases: ['gametimer'], category: 'Games & Arcade', usage: 'setgametimer <seconds|2m>', description: 'Set the turn timeout duration for all chat games (default 30s, range 5s–3600s).' },
+  { cmd: 'offgametimer', aliases: ['timeroff', 'gametimeroff'], category: 'Games & Arcade', usage: 'offgametimer', description: 'Turn off game turn timeouts so games run with unlimited time.' },
+  { cmd: 'ongametimer', aliases: ['timeron', 'gametimeron'], category: 'Games & Arcade', usage: 'ongametimer', description: 'Turn the game turn timeout clock back on.' },
 ];
 
 // 150 Text Encoders, Ciphers & Unicode Styles

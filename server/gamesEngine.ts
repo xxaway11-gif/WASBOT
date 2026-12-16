@@ -190,7 +190,47 @@ interface ChatSessionState {
   lastMessage?: string;
 }
 
-const TURN_TIMEOUT_MS = 30_000;
+let gameTimerEnabled = true;
+let gameTimerSeconds = 30;
+
+function getTurnTimeoutMs(): number {
+  return gameTimerSeconds * 1000;
+}
+
+function getShortClockBadge(): string {
+  return gameTimerEnabled ? `⏱️ ${gameTimerSeconds}s` : '♾️ No Timer';
+}
+
+function getBoardClockNote(): string {
+  return gameTimerEnabled
+    ? `⏱️ *${gameTimerSeconds}s Quick-Play Clock*`
+    : `♾️ *Unlimited Time (Timer OFF)*`;
+}
+
+function parseGameTimerDuration(raw: string): number | null {
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return null;
+  const hm = clean.match(/^(\d+)\s*m(?:in(?:ute)?s?)?(?:\s*(\d+)\s*s?)?$/);
+  if (hm) {
+    const mins = Number(hm[1]);
+    const secs = Number(hm[2] || 0);
+    return Math.max(5, Math.min(3600, mins * 60 + secs));
+  }
+  const num = clean.match(/^(\d+)\s*(?:s|sec|secs|second|seconds)?$/);
+  if (num) {
+    return Math.max(5, Math.min(3600, Number(num[1])));
+  }
+  return null;
+}
+
+function refreshAllActiveTurnTimers(prefix: string): void {
+  for (const s of chatSessions.values()) {
+    if (s.status === 'playing') {
+      armTurnTimeout(s, prefix);
+    }
+  }
+}
+
 const SNACK_ICONS = ['🍔', '🍕', '🍗', '🍟', '🌮', '🍩', '🍖', '🍪'];
 const FOOTBALL_ZONES = ['Top-Left', 'Top-Center', 'Top-Right', 'Bottom-Left', 'Bottom-Right'];
 const DICE_FACES = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣'];
@@ -798,14 +838,17 @@ function armTurnTimeout(session: ChatSessionState, prefix: string): void {
     clearTimeout(session.turnTimer);
     session.turnTimer = null;
   }
-  if (session.status !== 'playing') {
+  if (!gameTimerEnabled || session.status !== 'playing') {
     session.turnExpiresAt = null;
     return;
   }
-  session.turnExpiresAt = Date.now() + TURN_TIMEOUT_MS;
+  const timeoutMs = getTurnTimeoutMs();
+  const secsLabel = `${gameTimerSeconds}s`;
+  session.turnExpiresAt = Date.now() + timeoutMs;
   const { chatId, roomId } = session;
 
   session.turnTimer = setTimeout(() => {
+    if (!gameTimerEnabled) return;
     const cur = chatSessions.get(chatId);
     if (!cur || cur.roomId !== roomId || cur.status !== 'playing') return;
 
@@ -817,7 +860,7 @@ function armTurnTimeout(session: ChatSessionState, prefix: string): void {
       const words = getWordsForLanguage(cur.spellingLang || 'world');
       cur.spellingEntry = words[Math.floor(Math.random() * words.length)];
       armTurnTimeout(cur, prefix);
-      const msg = `⏱️ *30s Quick-Play Time Up!* Skipped to Round ${cur.spellingRound}/${cur.spellingMaxRounds}\n🌐 *${cur.spellingEntry.language}*\n🔤 *Letters:* \`${scrambleWord(cur.spellingEntry.word)}\`\n💡 *Hint:* ${cur.spellingEntry.hint}`;
+      const msg = `⏱️ *${secsLabel} Quick-Play Time Up!* Skipped to Round ${cur.spellingRound}/${cur.spellingMaxRounds}\n🌐 *${cur.spellingEntry.language}*\n🔤 *Letters:* \`${scrambleWord(cur.spellingEntry.word)}\`\n💡 *Hint:* ${cur.spellingEntry.hint}`;
       cur.lastMessage = msg;
       notifyChatAndClients(chatId, msg, cur);
       return;
@@ -826,7 +869,7 @@ function armTurnTimeout(session: ChatSessionState, prefix: string): void {
     if (cur.engine === 'football' && (cur.footballRound ?? 1) < (cur.footballMaxRounds ?? 5)) {
       cur.footballRound = (cur.footballRound ?? 1) + 1;
       armTurnTimeout(cur, prefix);
-      const msg = `⏱️ *30s Shot Clock Expired!* Keeper takes the ball!\n⚽ Kick *${cur.footballRound}/${cur.footballMaxRounds}* — Reply *1-5* right now!`;
+      const msg = `⏱️ *${secsLabel} Shot Clock Expired!* Keeper takes the ball!\n⚽ Kick *${cur.footballRound}/${cur.footballMaxRounds}* — Reply *1-5* right now!`;
       cur.lastMessage = msg;
       notifyChatAndClients(chatId, msg, cur);
       return;
@@ -837,7 +880,7 @@ function armTurnTimeout(session: ChatSessionState, prefix: string): void {
       const nextQ = cur.triviaQuestions![cur.triviaIdx];
       const opts = nextQ.options.map((o, i) => `${emojiNum(i + 1)} *${o}*`).join('\n');
       armTurnTimeout(cur, prefix);
-      const msg = `⏱️ *30s Time Up!* Moving to Question ${cur.triviaIdx + 1}/${cur.triviaQuestions!.length}:\n${nextQ.q}\n\n${opts}`;
+      const msg = `⏱️ *${secsLabel} Time Up!* Moving to Question ${cur.triviaIdx + 1}/${cur.triviaQuestions!.length}:\n${nextQ.q}\n\n${opts}`;
       cur.lastMessage = msg;
       notifyChatAndClients(chatId, msg, cur);
       return;
@@ -847,7 +890,7 @@ function armTurnTimeout(session: ChatSessionState, prefix: string): void {
       cur.turnIndex = (cur.turnIndex + 1) % cur.players.length;
       const nextP = cur.players[cur.turnIndex];
       armTurnTimeout(cur, prefix);
-      const msg = `⏱️ *30s Turn Timeout!* Next turn: ${nextP.symbol} *${nextP.name}*`;
+      const msg = `⏱️ *${secsLabel} Turn Timeout!* Next turn: ${nextP.symbol} *${nextP.name}*`;
       cur.lastMessage = msg;
       notifyChatAndClients(chatId, msg, cur);
       return;
@@ -855,10 +898,10 @@ function armTurnTimeout(session: ChatSessionState, prefix: string): void {
 
     // Close idle session cleanly after timeout
     const lb = cur.mode === 'multiplayer' && cur.players.length > 0 ? `\n\n🏆 *Standings:*\n${formatLeaderboard(cur.players)}` : '';
-    const endMsg = `⏱️ *30s Quick-Play Time Up!* Match *${cur.title}* ended.${lb}\n\nPlay again: \`${prefix}start ${cur.slug}\``;
+    const endMsg = `⏱️ *${secsLabel} Quick-Play Time Up!* Match *${cur.title}* ended.${lb}\n\nPlay again: \`${prefix}start ${cur.slug}\``;
     endChatSession(chatId);
     notifyChatAndClients(chatId, endMsg);
-  }, TURN_TIMEOUT_MS);
+  }, timeoutMs);
 }
 
 function buildPlayingBoardMessage(session: ChatSessionState, prefix: string): string {
@@ -866,7 +909,7 @@ function buildPlayingBoardMessage(session: ChatSessionState, prefix: string): st
   const roster = isMp
     ? `\n👥 *Players (${session.players.length}):* ${session.players.map((p) => `${p.symbol} *${p.name}*`).join(', ')}`
     : '';
-  const clockNote = `⏱️ *30s Quick-Play Clock*`;
+  const clockNote = getBoardClockNote();
 
   if (session.engine === 'tictactoe') {
     const size = session.tttSize!;
@@ -1214,7 +1257,7 @@ function startGameSession(
 🏆 *Game:* *${session.title}* (${session.difficulty || 'Mid'})
 👑 *Host:* *${senderName}*
 👥 *Player Limit:* ♾️ *Unlimited*
-⏳ *Countdown:* *40 seconds* · *Turn Timer:* *30s*
+⏳ *Countdown:* *40 seconds* · *Turn Timer:* *${gameTimerEnabled ? `${gameTimerSeconds}s` : 'OFF'}*
 
 👉 *Other players: type \`${prefix}enter\` (or \`enter\`) right now to join!*
 ⚡ *Players joined (1):* ${session.players[0].symbol} *${senderName}*
@@ -1323,7 +1366,7 @@ function processEngineMove(
       }
       session.turnIndex = (session.turnIndex + 1) % session.players.length;
       const nextP = session.players[session.turnIndex];
-      return `${renderTttBoard(board, size)}\n\n${expected.symbol} *${expected.name}* played *${pos + 1}*.\n👉 Next turn: ${nextP.symbol} *${nextP.name}* (⏱️ 30s)`;
+      return `${renderTttBoard(board, size)}\n\n${expected.symbol} *${expected.name}* played *${pos + 1}*.\n👉 Next turn: ${nextP.symbol} *${nextP.name}* (${getShortClockBadge()})`;
     }
 
     // Solo vs Bot (or single-player fallback)
@@ -1418,7 +1461,7 @@ function processEngineMove(
     }
     const nextQ = qs[session.triviaIdx];
     const opts = nextQ.options.map((o, i) => `${emojiNum(i + 1)} *${o}*`).join('\n');
-    return `${feedback}\n\n🧠 *Question ${session.triviaIdx + 1}/${qs.length}:* (⏱️ 30s)\n${nextQ.q}\n\n${opts}`;
+    return `${feedback}\n\n🧠 *Question ${session.triviaIdx + 1}/${qs.length}:* (${getShortClockBadge()})\n${nextQ.q}\n\n${opts}`;
   }
 
   if (session.engine === 'math') {
@@ -1438,7 +1481,7 @@ function processEngineMove(
     session.mathRound = (session.mathRound ?? 1) + 1;
     const nextQ = makeMathQ(session.mathMode || 'arithmetic');
     session.mathAnswer = nextQ.answer;
-    return `${msg}\nRound ${session.mathRound}/${session.mathMaxRounds} (⏱️ 30s): ${nextQ.prompt}`;
+    return `${msg}\nRound ${session.mathRound}/${session.mathMaxRounds} (${getShortClockBadge()}): ${nextQ.prompt}`;
   }
 
   if (session.engine === 'hangman') {
@@ -1575,7 +1618,7 @@ function processEngineMove(
 
     const icon = session.snakeSnackIcon || '🍎';
     const eatNote = ateCount > 0 ? ` · 🍽️ *+${ateCount * 10} pts!*` : '';
-    return `${session.snakeSnackMode ? '🍔' : '🐲'} *Score: ${session.snakeScore}* (${steps.length} step${steps.length > 1 ? 's' : ''} by *${actor.name}*${eatNote} · ⏱️ 30s)\n${renderSnakeBoard(body, session.snakeFood!, grid, icon)}\nReply \`up\`, \`down\`, \`left\`, \`right\` or \`up×3\`, \`right×4\`.`;
+    return `${session.snakeSnackMode ? '🍔' : '🐲'} *Score: ${session.snakeScore}* (${steps.length} step${steps.length > 1 ? 's' : ''} by *${actor.name}*${eatNote} · ${getShortClockBadge()})\n${renderSnakeBoard(body, session.snakeFood!, grid, icon)}\nReply \`up\`, \`down\`, \`left\`, \`right\` or \`up×3\`, \`right×4\`.`;
   }
 
   if (session.engine === 'miner') {
@@ -1776,7 +1819,7 @@ function processEngineMove(
     }
     session.footballRound = round + 1;
     const zones = FOOTBALL_ZONES.map((z, i) => `${emojiNum(i + 1)} *${z}*`).join(' · ');
-    return `${shotLine}\n\nKick *${session.footballRound}/${maxRounds}* · Goals: *${session.footballGoals}* (⏱️ 30s)\n${zones}`;
+    return `${shotLine}\n\nKick *${session.footballRound}/${maxRounds}* · Goals: *${session.footballGoals}* (${getShortClockBadge()})\n${zones}`;
   }
 
   if (session.engine === 'dicecasino') {
@@ -1822,7 +1865,7 @@ function processEngineMove(
       return `${diceDisplay}\n${outcome}\n\n💸 *Bankroll Empty!* Cash out / restart with \`${prefix}dicecasino\`${lb}`;
     }
 
-    return `${diceDisplay}\n${outcome}\n\nPlace next bet (⏱️ 30s): \`low\`, \`7\`, \`high\`, or \`doubles\``;
+    return `${diceDisplay}\n${outcome}\n\nPlace next bet (${getShortClockBadge()}): \`low\`, \`7\`, \`high\`, or \`doubles\``;
   }
 
   if (session.engine === 'wordcross') {
@@ -1842,7 +1885,7 @@ function processEngineMove(
       actor.score += 100;
       matched = `⬇️ *DOWN Solved:* *${puz.down.word}*! (+100 pts)`;
     } else {
-      return `❌ *${cleanGuess}* did not match the unsolved Across/Down clues. Try again (⏱️ 30s)!`;
+      return `❌ *${cleanGuess}* did not match the unsolved Across/Down clues. Try again (${getShortClockBadge()})!`;
     }
 
     const boardStr = renderCrosswordBoard(puz, Boolean(session.crossSolvedAcross), Boolean(session.crossSolvedDown));
@@ -1882,7 +1925,7 @@ function processEngineMove(
     const bank = getWordsForLanguage(session.spellingLang || 'world');
     const nextEntry = bank[Math.floor(Math.random() * bank.length)];
     session.spellingEntry = nextEntry;
-    return `${feedback}\n\n🐝 *Round ${session.spellingRound}/${maxRounds}* · 🌐 *${nextEntry.language}* (⏱️ 30s)\n🔤 *Letters:* \`${scrambleWord(nextEntry.word)}\`\n💡 *Hint:* ${nextEntry.hint}`;
+    return `${feedback}\n\n🐝 *Round ${session.spellingRound}/${maxRounds}* · 🌐 *${nextEntry.language}* (${getShortClockBadge()})\n🔤 *Letters:* \`${scrambleWord(nextEntry.word)}\`\n💡 *Hint:* ${nextEntry.hint}`;
   }
 
   if (session.engine === '2048') {
@@ -2107,6 +2150,44 @@ export function handleChatGameCommand(
   const cleanCmd = cmd.toLowerCase();
   const trimmed = args.trim();
 
+  if (cleanCmd === 'offgametimer' || cleanCmd === 'timeroff' || cleanCmd === 'gametimeroff') {
+    gameTimerEnabled = false;
+    refreshAllActiveTurnTimers(prefix);
+    return `⏸️ *Game Timer Turned OFF (.offgametimer)*\n• Games now run with *no time limit* (auto-timeout & round skip disabled).\n• Turn back on anytime with \`${prefix}ongametimer\` or \`${prefix}setgametimer 30\`.`;
+  }
+
+  if (cleanCmd === 'ongametimer' || cleanCmd === 'timeron' || cleanCmd === 'gametimeron') {
+    gameTimerEnabled = true;
+    refreshAllActiveTurnTimers(prefix);
+    return `⏱️ *Game Timer Turned ON (.ongametimer)*\n• Turn clock is now active at *${gameTimerSeconds}s*.\n• Adjust duration anytime with \`${prefix}setgametimer <seconds>\` or turn off with \`${prefix}offgametimer\`.`;
+  }
+
+  if (cleanCmd === 'setgametimer' || cleanCmd === 'gametimer') {
+    if (!trimmed) {
+      return `⏱️ *Game Timer Settings*\n• *Status:* ${gameTimerEnabled ? 'ON' : 'OFF'}\n• *Turn Duration:* *${gameTimerSeconds}s*\n\n*Commands:*\n• \`${prefix}setgametimer 45\` (or \`60s\`, \`2m\`) — Set turn timer (5s–3600s)\n• \`${prefix}offgametimer\` — Disable game turn timeouts\n• \`${prefix}ongametimer\` — Re-enable game turn timeouts`;
+    }
+    const low = trimmed.toLowerCase();
+    if (low === 'off' || low === '0' || low === 'disable') {
+      gameTimerEnabled = false;
+      refreshAllActiveTurnTimers(prefix);
+      return `⏸️ *Game Timer Turned OFF (.offgametimer)*\n• Games now run with *no time limit*.\n• Re-enable with \`${prefix}ongametimer\` or \`${prefix}setgametimer 30\`.`;
+    }
+    if (low === 'on' || low === 'default' || low === 'reset') {
+      if (low === 'default' || low === 'reset') gameTimerSeconds = 30;
+      gameTimerEnabled = true;
+      refreshAllActiveTurnTimers(prefix);
+      return `⏱️ *Game Timer Turned ON (.ongametimer)*\n• Turn clock set to *${gameTimerSeconds}s*.`;
+    }
+    const parsed = parseGameTimerDuration(trimmed);
+    if (!parsed) {
+      return `Usage: \`${prefix}setgametimer <seconds>\` (e.g. \`${prefix}setgametimer 45\`, \`${prefix}setgametimer 2m\`, \`${prefix}offgametimer\`, \`${prefix}ongametimer\`).`;
+    }
+    gameTimerSeconds = parsed;
+    gameTimerEnabled = true;
+    refreshAllActiveTurnTimers(prefix);
+    return `⏱️ *Game Timer Updated (.setgametimer)*\n• Turn timeout set to *${gameTimerSeconds}s* (Timer: *ON*).\n• Disable anytime with \`${prefix}offgametimer\`.`;
+  }
+
   if (cleanCmd === 'stop' || cleanCmd === 'quit') {
     const existing = chatSessions.get(chatId);
     if (!existing) return 'No active game or lobby in this chat.';
@@ -2317,7 +2398,7 @@ ${spotlightList}
 
   if (cleanCmd === 'mp' || cleanCmd === 'multi' || cleanCmd === 'lobby') {
     if (!trimmed) {
-      return `👥 *Unlimited Multiplayer Mode (40s Countdown · 30s Turn Clock)*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp miner\` (⛏️ Gold Rush Miner)\n• \`${prefix}mp aircraft\` (✈️ Sky Striker Jet)\n• \`${prefix}mp football\` (⚽ 3D Penalty Shootout)\n• \`${prefix}mp dicecasino\` (🎲 3D Dice Casino)\n• \`${prefix}mp spelling yoruba\` (🐝 Nigerian & World Spelling)\n• \`${prefix}mp snack\` (🍔 Snack Dash)`;
+      return `👥 *Unlimited Multiplayer Mode (40s Countdown · Turn Timer: ${gameTimerEnabled ? `${gameTimerSeconds}s` : 'OFF'})*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp miner\` (⛏️ Gold Rush Miner)\n• \`${prefix}mp aircraft\` (✈️ Sky Striker Jet)\n• \`${prefix}mp football\` (⚽ 3D Penalty Shootout)\n• \`${prefix}mp dicecasino\` (🎲 3D Dice Casino)\n• \`${prefix}mp spelling yoruba\` (🐝 Nigerian & World Spelling)\n• \`${prefix}mp snack\` (🍔 Snack Dash)`;
     }
     const { isSkip, level, kept } = parseLaunchFlags(trimmed.split(/\s+/));
     const queryStr = kept.join(' ');
@@ -2343,10 +2424,11 @@ ${spotlightList}
 
   if (cleanCmd === 'start' || cleanCmd === 'play') {
     if (!trimmed) {
-      return `🎮 *Start Any of ${GAMES_CATALOG.length} Games!* (⏱️ 30s Quick-Play)
+      return `🎮 *Start Any of ${GAMES_CATALOG.length} Games!* (${getBoardClockNote()})
 • Solo vs Bot: \`${prefix}start <game> [easy|mid|hard] [skip]\`
 • *Unlimited Multiplayer (40s \`${prefix}enter\`):* \`${prefix}mp <game>\` or \`${prefix}start <game> mp\`
 • Random / Auto-Gen: \`${prefix}random\` · \`${prefix}autogen\`
+• Timer Controls: \`${prefix}setgametimer <sec>\` · \`${prefix}offgametimer\` · \`${prefix}ongametimer\`
 
 *Featured Games:*
 • \`${prefix}start miner\` · \`${prefix}start aircraft\` (⛏️ Gold Miner & ✈️ Sky Jet)
