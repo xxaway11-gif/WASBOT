@@ -249,6 +249,19 @@ export class WhatsAppBotManager {
   private autoSaveCopiesToSelf = true;
   private knownChatJids = new Set<string>();
   private antivvGroups = new Set<string>();
+  private antivvConfig: {
+    mode: 'off' | 'vv' | 'forward';
+    dest: string;
+    scope: 'pm' | 'gm' | 'no-pm' | 'no-gm' | null;
+    only: string[];
+    ignore: string[];
+  } = {
+    mode: 'forward',
+    dest: 'p',
+    scope: null,
+    only: [],
+    ignore: [],
+  };
   private blockedJids = new Set<string>();
   private ownerIntentionalUnblock = new Map<string, number>();
   private blockedWordRules: Array<{ scope: string; word: string }> = [];
@@ -556,6 +569,7 @@ export class WhatsAppBotManager {
     this.authDir = resolvedAuthDir;
     this.mediaDir = resolvedMediaDir;
     this.hydrateMediaVaultFromDisk();
+    this.hydrateAntiVvConfigFromDisk();
     this.pushLog('system', 'WASBOT.io', 'Levanter-lite plugin & multiplayer router initialized.');
 
     setMultiplayerNotifier((chatId, message, room) => {
@@ -1658,37 +1672,67 @@ export class WhatsAppBotManager {
       }
       this.lastViewOnceRecordGlobal = saved;
 
+      // Levanter Auto Anti-VV (fromMe: false — ignore own view-once for auto-forward; manual .vv still works)
+      if (this.isOwnMessageKey(msg.key)) {
+        return;
+      }
+
       const isGroup = remoteJid.endsWith('@g.us');
-      const groupAntiVvOn =
+      const groupLegacyOn =
         isGroup &&
         (this.antivvGroups.has(canonicalChatId || remoteJid) || this.antivvGroups.has(remoteJid));
 
-      const shouldAutoUnlock =
-        groupAntiVvOn ||
-        this.isPluginOn('antivv') ||
-        (details.kind === 'voicenote' && this.isPluginOn('antivvoicenote')) ||
-        (details.kind === 'video' && this.isPluginOn('antivvideo'));
+      const cfg = this.antivvConfig;
+      // mode === 'vv' means save silently in vault for manual .vv without auto-forwarding
+      if (cfg.mode !== 'forward' && !groupLegacyOn) {
+        return;
+      }
 
-      if (shouldAutoUnlock) {
-        // Send directly to group if .antivv on was set for this group, otherwise forward safely to owner DM
-        const target = groupAntiVvOn ? remoteJid : selfJid;
-        const mentionJid =
-          senderJid && (senderJid.endsWith('@s.whatsapp.net') || senderJid.endsWith('@lid'))
-            ? senderJid
-            : undefined;
-        const senderTag = mentionJid ? `@${mentionJid.split('@')[0].split(':')[0]}` : senderLabel;
-        const caption = `🚫 *ANTI VIEW ONCE*\n👤 From: ${senderTag}\n📝 Caption: ${saved.caption || 'No caption'}`;
-        const ok = await this.sendMediaRecord(
-          target,
-          saved,
-          caption,
-          target === remoteJid ? msg : undefined,
-          { mentions: mentionJid ? [mentionJid] : undefined }
+      if (cfg.mode === 'forward' && !groupLegacyOn) {
+        if (cfg.scope === 'pm' && isGroup) return;
+        if (cfg.scope === 'gm' && !isGroup) return;
+        if (cfg.scope === 'no-pm' && !isGroup) return;
+        if (cfg.scope === 'no-gm' && isGroup) return;
+
+        const normalizedChats = Array.from(
+          new Set(
+            [remoteJid, canonicalChatId, (msg.key as { remoteJidAlt?: string } | undefined)?.remoteJidAlt]
+              .filter(Boolean)
+              .map((j) => this.safeNormalizeJid(j!))
+          )
         );
-        if (ok) {
-          this.savedViewOnceCount += 1;
-          this.pushLog('system', 'Anti-VV', `Auto-unlocked & sent View-Once (${details.kind}) from ${senderLabel}`);
+        if (cfg.only.length > 0 && !normalizedChats.some((j) => cfg.only.includes(j))) {
+          return;
         }
+        if (normalizedChats.some((j) => cfg.ignore.includes(j))) {
+          return;
+        }
+      }
+
+      const target = groupLegacyOn
+        ? remoteJid
+        : cfg.dest === 'p'
+        ? selfJid
+        : cfg.dest === 'g'
+        ? remoteJid
+        : this.normalizeTargetJid(cfg.dest) || selfJid;
+
+      const mentionJid =
+        senderJid && (senderJid.endsWith('@s.whatsapp.net') || senderJid.endsWith('@lid'))
+          ? senderJid
+          : undefined;
+      const senderTag = mentionJid ? `@${mentionJid.split('@')[0].split(':')[0]}` : senderLabel;
+      const caption = `🚫 *ANTI VIEW ONCE*\n👤 From: ${senderTag}\n📝 Caption: ${saved.caption || 'No caption'}`;
+      const ok = await this.sendMediaRecord(
+        target,
+        saved,
+        caption,
+        target === remoteJid ? msg : undefined,
+        { mentions: mentionJid ? [mentionJid] : undefined }
+      );
+      if (ok) {
+        this.savedViewOnceCount += 1;
+        this.pushLog('system', 'Anti-VV', `Auto-unlocked & forwarded View-Once (${details.kind}) from ${senderLabel} -> ${target}`);
       }
       return;
     }
@@ -2658,8 +2702,8 @@ export class WhatsAppBotManager {
     let cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
     let args = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
 
-    // Natural conversational chat & action command: `.m <question or instruction>`
-    if (cmd === 'm') {
+    // Direct Bot Chat (`.b <question or message>`) & Natural Assistant (`.m <question or instruction>`)
+    if (cmd === 'b' || cmd === 'm') {
       return this.handleNaturalAssistantCommand(
         chatId,
         wireJid,
@@ -2667,7 +2711,8 @@ export class WhatsAppBotManager {
         senderName,
         senderId,
         rawMsg,
-        meta
+        meta,
+        cmd === 'b' ? 'bot' : 'assistant'
       );
     }
 
@@ -3086,16 +3131,20 @@ export class WhatsAppBotManager {
       const argLow = args.toLowerCase();
       const isVv2 = cmd === 'vv2' || cmd === 'viewonce2';
       const isVv3 = cmd === 'vv3' || cmd === 'save';
+      const explicitTargetJids = this.parseJidsFromArgs(args);
+      const explicitTargetJid = explicitTargetJids[0] || null;
       const sendToSelf =
-        isVv2 ||
-        isVv3 ||
-        argLow === 'me' ||
-        argLow === 'dm' ||
-        argLow === 'self' ||
-        argLow === 'pv' ||
-        argLow === 'private';
+        !explicitTargetJid &&
+        (isVv2 ||
+          isVv3 ||
+          argLow === 'me' ||
+          argLow === 'dm' ||
+          argLow === 'self' ||
+          argLow === 'pv' ||
+          argLow === 'private' ||
+          argLow === 'p');
       const selfJid = this.getSelfJid();
-      const destJid = sendToSelf && selfJid ? selfJid : wireJid;
+      const destJid = explicitTargetJid || (sendToSelf && selfJid ? selfJid : wireJid);
       const quoteForDest = destJid === wireJid ? rawMsg : undefined;
       const openCaption = isVv3
         ? ''
@@ -3103,7 +3152,12 @@ export class WhatsAppBotManager {
         ? '✅ View Once Opened (Private)'
         : '✅ View Once Opened';
       const sendOpts = isVv3 ? { asDocument: true } : undefined;
-      const privateSuccessMsg = isVv3 ? 'Saved to your DM ✅' : 'Sent to your DM ✅';
+      const privateSuccessMsg = explicitTargetJid
+        ? `Sent unlocked View-Once to \`${explicitTargetJid}\` ✅`
+        : isVv3
+        ? 'Saved to your DM ✅'
+        : 'Sent to your DM ✅';
+      const shouldConfirmRedirect = destJid !== wireJid;
 
       if (this.sock && this.connectionState === 'connected') {
         const selfSet = new Set<string>(
@@ -3126,7 +3180,7 @@ export class WhatsAppBotManager {
           if (selfMedia) {
             const ok = await this.unwrapViewOnce(rawMsg, destJid, openCaption, quoteForDest, sendOpts);
             if (ok) {
-              return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
             }
           }
         }
@@ -3142,7 +3196,7 @@ export class WhatsAppBotManager {
           const ok = await this.sendMediaRecord(destJid, cachedRec, cap, quoteForDest, sendOpts);
           if (ok) {
             this.savedViewOnceCount += 1;
-            return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+            return shouldConfirmRedirect ? privateSuccessMsg : null;
           }
         }
 
@@ -3151,7 +3205,7 @@ export class WhatsAppBotManager {
           const cachedRaw = this.rawMessagesById.get(ctx.stanzaId)!;
           const ok = await this.unwrapViewOnce(cachedRaw, destJid, openCaption, quoteForDest, sendOpts);
           if (ok) {
-            return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+            return shouldConfirmRedirect ? privateSuccessMsg : null;
           }
         }
 
@@ -3188,7 +3242,7 @@ export class WhatsAppBotManager {
               } as WAMessage;
               const ok = await this.unwrapViewOnce(quotedFake, destJid, openCaption, quoteForDest, sendOpts);
               if (ok) {
-                return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+                return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             } else {
               quotedMissingMediaPayload = true;
@@ -3205,7 +3259,7 @@ export class WhatsAppBotManager {
               const ok = await this.sendMediaRecord(destJid, chatVoRec, cap, quoteForDest, sendOpts);
               if (ok) {
                 this.savedViewOnceCount += 1;
-                return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+                return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             }
           }
@@ -3258,14 +3312,14 @@ export class WhatsAppBotManager {
               const ok = await this.sendMediaRecord(destJid, recoveredRec, cap, quoteForDest, sendOpts);
               if (ok) {
                 this.savedViewOnceCount += 1;
-                return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+                return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             }
             if (this.rawMessagesById.has(ctx.stanzaId)) {
               const recoveredRaw = this.rawMessagesById.get(ctx.stanzaId)!;
               const ok = await this.unwrapViewOnce(recoveredRaw, destJid, openCaption, quoteForDest, sendOpts);
               if (ok) {
-                return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+                return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             }
           }
@@ -3286,7 +3340,7 @@ export class WhatsAppBotManager {
             const ok = await this.sendMediaRecord(destJid, cachedVoRec, cap, quoteForDest, sendOpts);
             if (ok) {
               this.savedViewOnceCount += 1;
-              return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
             }
           }
 
@@ -3301,75 +3355,152 @@ export class WhatsAppBotManager {
           if (cachedVoMsg) {
             const ok = await this.unwrapViewOnce(cachedVoMsg, destJid, openCaption, quoteForDest, sendOpts);
             if (ok) {
-              return sendToSelf && destJid !== wireJid ? privateSuccessMsg : null;
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
             }
           }
         }
 
-        const isWebPhoneSession = this.mode === 'phone';
+        // 3.8) Support quoted View-Once text message (Levanter message.reply_message.txt)
+        if (directQuoted && !isVv3) {
+          const quotedTextBody = this.extractPlainText(directQuoted);
+          const voTextInner = this.extractViewOncePayload(directQuoted);
+          if (quotedTextBody && voTextInner) {
+            const sentTxt = await this.sock.sendMessage(
+              destJid,
+              { text: `${openCaption}\n\n${quotedTextBody}` },
+              quoteForDest ? { quoted: quoteForDest } : undefined
+            ).catch(() => null);
+            if (sentTxt) {
+              this.trackSentMessage(sentTxt.key?.id, sentTxt.key, destJid, sentTxt);
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
+            }
+          }
+        }
+
+        const enableHint =
+          this.antivvConfig.mode === 'off'
+            ? `\n• Tip: Enable \`${p}antivv vv\` (silent save) or \`${p}antivv p\` (auto-forward to DM) so future View-Once media is captured automatically.`
+            : '';
+
         if (ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId)) {
-          return `🔓 *View-Once Extractor (${p}${cmd})*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.${
-            isWebPhoneSession
-              ? `\n• *Why:* Phone-Code linking runs as a Web browser session (\`Ubuntu/Chrome\`), where WhatsApp strips View-Once keys.\n• *Real Fix:* Tap *Disconnect* in *Connect* and link via *QR Code* (true *Android Companion* mode).`
-              : `\n• *Fix:* Reply to a fresh incoming View-Once before it is opened on your phone.`
-          }`;
+          return `🔓 *View-Once Extractor (${p}${cmd})*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.\n• Reply to a fresh incoming View-Once before opening it on your phone.${enableHint}`;
         }
 
         if (directQuoted && (quotedMissingMediaPayload || this.lastVvDiagnostic)) {
           const reason = quotedMissingMediaPayload
-            ? 'WhatsApp stripped media keys from the quoted View-Once preview and PDO resend timed out'
+            ? 'media keys were unavailable on that quoted preview and PDO resend timed out'
             : this.lastVvDiagnostic;
-          return `🔓 *View-Once Extractor (${p}${cmd})*\nCould not unlock that media (${reason}).${
-            isWebPhoneSession
-              ? `\n• *Fix:* Tap *Disconnect* in *Connect* and scan *QR Code* once (Android Companion mode receives View-Once keys directly).`
-              : `\n• Have the sender send a fresh View-Once photo, video, or voice note — Auto Anti-VV will unlock & save it automatically.`
-          }`;
+          return `🔓 *View-Once Extractor (${p}${cmd})*\nCould not unlock that media (${reason}).${enableHint}`;
         }
       }
 
       if (isVv3) return `Reply to media with ${p}vv3 (or ${p}save)`;
       if (isVv2) return `Reply to a view once photo/video/audio with ${p}vv2`;
-      return `Reply to a view once photo/video/audio with ${p}vv\n• \`${p}vv2\` — Send privately to your DM\n• \`${p}vv3\` / \`${p}save\` — Save media as file to your DM\n• \`${p}antivv on/off\` — Auto Anti-ViewOnce (${this.isPluginOn('antivv') ? 'ON' : 'OFF'})`;
+      return `Reply to a view once photo/video/audio with ${p}vv [optional number/jid]\n• \`${p}vv2\` — Send privately to your DM\n• \`${p}vv3\` / \`${p}save\` — Save media as file to your DM\n• \`${p}antivv list\` — View Anti-VV mode, scope & filters`;
     }
 
     if (cmd === 'antivv' || cmd === 'antiviewonce') {
-      const low = args.toLowerCase();
-      const isGroup = chatId.endsWith('@g.us');
-      if (low !== 'on' && low !== 'off') {
-        const groupStatus = isGroup
-          ? this.antivvGroups.has(chatId)
-            ? 'ON (posts in group)'
-            : 'OFF (forwards privately to owner DM)'
-          : this.isPluginOn('antivv')
-          ? 'ON'
-          : 'OFF';
-        return `Use: ${p}antivv on / ${p}antivv off\n• Current status: *${groupStatus}*`;
+      const SCOPES = ['pm', 'gm', 'no-pm', 'no-gm'] as const;
+      const parts = args.trim() ? args.trim().split(/\s+/) : [];
+      const sub = (parts[0] || '').toLowerCase();
+      const restArgs = parts.slice(1).join(' ').trim();
+      const current = this.antivvConfig;
+      const normCurrentChat = this.safeNormalizeJid(chatId);
+
+      if (sub === 'list') {
+        return this.formatAntiVvStatus();
       }
-      const next = low === 'on';
-      if (isGroup) {
-        if (next) {
+
+      if (sub === 'only' || sub === 'ignore' || sub === 'remove') {
+        const jids = restArgs ? this.parseJidsFromArgs(restArgs) : [normCurrentChat];
+        if (!jids.length) {
+          return `⚠️ Provide a valid JID or phone number (or run \`${p}antivv ${sub}\` inside the chat).`;
+        }
+        if (sub === 'remove') {
+          current.only = current.only.filter((j) => !jids.includes(j));
+          current.ignore = current.ignore.filter((j) => !jids.includes(j));
+          this.saveAntiVvConfigToDisk();
+          return `✅ Removed \`${jids.join(', ')}\` from Anti-VV lists.\n\n${this.formatAntiVvStatus()}`;
+        }
+        const merged = Array.from(new Set([...current[sub], ...jids]));
+        current[sub] = merged;
+        this.saveAntiVvConfigToDisk();
+        return `✅ Added \`${jids.join(', ')}\` to Anti-VV *${sub.toUpperCase()}* list.\n\n${this.formatAntiVvStatus()}`;
+      }
+
+      if (sub === 'clear') {
+        current.only = [];
+        current.ignore = [];
+        this.saveAntiVvConfigToDisk();
+        return `🧹 Cleared Anti-VV *only* and *ignore* lists.\n\n${this.formatAntiVvStatus()}`;
+      }
+
+      if (sub === 'on') {
+        const isGroup = chatId.endsWith('@g.us');
+        if (isGroup) {
           this.antivvGroups.add(chatId);
           this.antivvGroups.add(wireJid);
-          this.togglePlugin('antivv', true);
-          this.togglePlugin('antivvoicenote', true);
-          this.togglePlugin('antivvideo', true);
-          return '✅ Anti View Once ON';
-        } else {
-          this.antivvGroups.delete(chatId);
-          this.antivvGroups.delete(wireJid);
-          return '❌ Anti View Once OFF';
         }
-      }
-      this.togglePlugin('antivv', next);
-      if (next) {
+        this.antivvConfig = {
+          ...current,
+          mode: 'forward',
+          dest: isGroup ? 'g' : 'p',
+        };
+        this.togglePlugin('antivv', true);
         this.togglePlugin('antivvoicenote', true);
         this.togglePlugin('antivvideo', true);
-        this.autoSaveCopiesToSelf = true;
-        return '✅ Anti View Once ON';
+        this.saveAntiVvConfigToDisk();
+        return `✅ Anti View Once ON (${isGroup ? 'posts in this group' : 'forwards to your DM'})`;
       }
-      this.togglePlugin('antivvoicenote', false);
-      this.togglePlugin('antivvideo', false);
-      return '❌ Anti View Once OFF';
+
+      if (sub === 'off' || sub === 'false' || sub === 'null') {
+        this.antivvGroups.delete(chatId);
+        this.antivvGroups.delete(wireJid);
+        this.antivvConfig = { ...current, mode: 'off' };
+        this.togglePlugin('antivv', false);
+        this.togglePlugin('antivvoicenote', false);
+        this.togglePlugin('antivvideo', false);
+        this.saveAntiVvConfigToDisk();
+        return '❌ Anti View Once OFF';
+      }
+
+      if (sub === 'vv') {
+        this.antivvGroups.delete(chatId);
+        this.antivvGroups.delete(wireJid);
+        this.antivvConfig = { ...current, mode: 'vv' };
+        this.togglePlugin('antivv', true);
+        this.saveAntiVvConfigToDisk();
+        return `💾 *Anti-VV set to Silent Save (\`vv\`).*\nIncoming View-Once media is cached silently so you can unlock on demand with \`${p}vv\`.`;
+      }
+
+      const scope = (parts[1] || '').toLowerCase();
+      const targetJid = sub && sub !== 'p' && sub !== 'g' ? this.parseJidsFromArgs(parts[0])[0] : null;
+
+      if (sub === 'p' || sub === 'g' || targetJid) {
+        if (scope && !(SCOPES as readonly string[]).includes(scope)) {
+          return `⚠️ Invalid scope \`${scope}\`. Allowed scopes: \`pm\`, \`gm\`, \`no-pm\`, \`no-gm\`.`;
+        }
+        this.antivvConfig = {
+          ...current,
+          mode: 'forward',
+          dest: targetJid || sub,
+          scope: (scope as 'pm' | 'gm' | 'no-pm' | 'no-gm') || null,
+        };
+        this.togglePlugin('antivv', true);
+        this.togglePlugin('antivvoicenote', true);
+        this.togglePlugin('antivvideo', true);
+        this.saveAntiVvConfigToDisk();
+
+        const destDesc = targetJid
+          ? `forwarding to \`${targetJid}\``
+          : sub === 'p'
+          ? 'forwarding privately to your DM (`p`)'
+          : 'forwarding into the same chat/group (`g`)';
+        const scopeDesc = scope ? `\n• Scope: *${scope}*` : '';
+        return `✅ *Anti View Once ON* — ${destDesc}.${scopeDesc}`;
+      }
+
+      return `${this.formatAntiVvStatus()}\n\n*Usage:*\n• \`${p}antivv p [pm|gm|no-pm|no-gm]\` — Auto-forward to your DM\n• \`${p}antivv g [pm|gm|no-pm|no-gm]\` — Auto-forward in same chat/group\n• \`${p}antivv <number|jid> [scope]\` — Auto-forward to a specific chat\n• \`${p}antivv vv\` — Save silently for manual \`${p}vv\`\n• \`${p}antivv only|ignore|remove [jid]\` · \`${p}antivv clear\` · \`${p}antivv off\``;
     }
 
     if (cmd === 'antivvoicenote' || cmd === 'antivvvoice') {
@@ -4070,6 +4201,66 @@ GAMES=${GAMES_CATALOG.length}`;
     });
   }
 
+  private parseJidsFromArgs(raw: string): string[] {
+    if (!raw) return [];
+    const tokens = raw.split(/[\s,]+/).map((t) => t.trim()).filter(Boolean);
+    const results: string[] = [];
+    for (const token of tokens) {
+      if (token.includes('@')) {
+        results.push(this.safeNormalizeJid(token));
+      } else {
+        const digits = token.replace(/^\+/, '').replace(/\D/g, '');
+        if (digits.length >= 7 && digits.length <= 15) {
+          results.push(`${digits}@s.whatsapp.net`);
+        }
+      }
+    }
+    return Array.from(new Set(results));
+  }
+
+  private formatAntiVvStatus(): string {
+    const s = this.antivvConfig;
+    const modeLabel =
+      s.mode === 'forward'
+        ? [s.dest, s.scope].filter(Boolean).join(' ')
+        : s.mode;
+    return `🛡️ *Anti-VV Status*\n• *Mode:* \`${modeLabel}\`\n• *Only:* ${s.only.join(', ') || '-'}\n• *Ignore:* ${s.ignore.join(', ') || '-'}`;
+  }
+
+  private saveAntiVvConfigToDisk(): void {
+    try {
+      const cfgPath = path.join(this.mediaDir, 'antivv-config.json');
+      fs.writeFileSync(cfgPath, JSON.stringify(this.antivvConfig, null, 2), 'utf-8');
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private hydrateAntiVvConfigFromDisk(): void {
+    try {
+      const cfgPath = path.join(this.mediaDir, 'antivv-config.json');
+      if (!fs.existsSync(cfgPath)) return;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Partial<typeof this.antivvConfig>;
+      if (parsed && (parsed.mode === 'off' || parsed.mode === 'vv' || parsed.mode === 'forward')) {
+        this.antivvConfig = {
+          mode: parsed.mode,
+          dest: typeof parsed.dest === 'string' && parsed.dest ? parsed.dest : 'p',
+          scope:
+            parsed.scope === 'pm' ||
+            parsed.scope === 'gm' ||
+            parsed.scope === 'no-pm' ||
+            parsed.scope === 'no-gm'
+              ? parsed.scope
+              : null,
+          only: Array.isArray(parsed.only) ? parsed.only.filter((x): x is string => typeof x === 'string') : [],
+          ignore: Array.isArray(parsed.ignore) ? parsed.ignore.filter((x): x is string => typeof x === 'string') : [],
+        };
+      }
+    } catch {
+      // Ignore corrupt config on boot
+    }
+  }
+
   private async handleNaturalAssistantCommand(
     chatId: string,
     wireJid: string,
@@ -4077,16 +4268,23 @@ GAMES=${GAMES_CATALOG.length}`;
     senderName: string,
     senderId: string,
     rawMsg?: WAMessage,
-    meta?: { isGameTurn?: boolean }
+    meta?: { isGameTurn?: boolean },
+    chatMode: 'bot' | 'assistant' = 'bot'
   ): Promise<string | null> {
     const prompt = rawArgs.trim();
     const p = this.prefix;
 
     if (!prompt) {
-      return `Hey ${senderName}! What's up? Ask me anything or tell me what you'd like me to do.`;
+      return chatMode === 'bot'
+        ? `Yo ${senderName}! I'm right here — talk to me, ask me anything, or tell me what to do on your WhatsApp.`
+        : `Hey ${senderName}! What's up? Ask me anything or tell me what you'd like me to do.`;
     }
 
     const low = prompt.toLowerCase();
+
+    if (/^(?:give\s+me\s+|send\s+me\s+|get\s+|show\s+|export\s+)?(?:my\s+)?session(?:\s*id)?$/i.test(low)) {
+      return this.processIncomingText(chatId, `${p}session`, senderName, senderId, false, rawMsg, true, meta, wireJid);
+    }
 
     // 1. Check explicit task / action instructions inside `.m <do something>`
     const translateToMatch = prompt.match(/^translate\s+(.+?)\s+(?:to|into)\s+([a-zA-Z]+)$/i);
@@ -4232,8 +4430,14 @@ GAMES=${GAMES_CATALOG.length}`;
       : prompt;
 
     const history = this.mChatHistoryByChat.get(chatId) || [];
+    const uptimeMin = Math.floor(process.uptime() / 60);
+    const liveBotContext =
+      `Live bot status right now: connected=${this.connectionState}, owner=${senderName}, mode=${this.botMode}, uptime=${uptimeMin}m, antivv=${this.antivvConfig.mode} (${this.antivvConfig.dest}), deletedTextsSaved=${this.deletedTexts.length}, viewOnceUnlocked=${this.savedViewOnceCount}, mediaVault=${this.mediaVault.size}, activeGameInChat=${hasActiveChatGame(chatId)}.`;
+
     const conversationalInstruction =
-      'You are chatting normally with the user on WhatsApp. Reply like a sharp, friendly, natural human — warm, clear, direct, and concise. Do NOT add robotic headers, bot titles, or command menus unless the user asks for commands. Answer questions directly and helpfully.';
+      chatMode === 'bot'
+        ? `You are WASBOT, ${senderName}'s personal WhatsApp bot and close chat companion. Chat directly with ${senderName} like a real, witty, loyal WhatsApp friend — NEVER say "As an AI" or give robotic assistant disclaimers or command menus unless asked. You actually live inside their WhatsApp and know your own live status (${liveBotContext}). Keep replies natural, conversational, warm, and WhatsApp-sized.`
+        : `You are chatting normally with ${senderName} on WhatsApp. Reply like a sharp, friendly, natural human — warm, clear, direct, and concise. Do NOT add robotic headers, bot titles, or command menus unless the user asks for commands. (${liveBotContext})`;
 
     const res = await askGemini(effectivePrompt, {
       systemInstruction: conversationalInstruction,

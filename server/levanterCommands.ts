@@ -557,7 +557,7 @@ Type \`${prefix}menu\` for all categories or \`${prefix}list\` for modules.`;
   }
   if (c === 'hash' || c === 'sha256') return trimmed ? crypto.createHash('sha256').update(trimmed).digest('hex') : `Usage: \`${prefix}hash text\``;
   if (c === 'fancy' || c === 'f1') return trimmed ? mapAsciiWithOffset(trimmed, 0x1d400, 0x1d41a) : `Usage: \`${prefix}fancy WASBOT\``;
-  if (c === 'bold' || c === 'b') return trimmed ? mapAsciiWithOffset(trimmed, 0x1d5d4, 0x1d5ee) : `Usage: \`${prefix}bold WASBOT\``;
+  if (c === 'bold') return trimmed ? mapAsciiWithOffset(trimmed, 0x1d5d4, 0x1d5ee) : `Usage: \`${prefix}bold WASBOT\``;
   if (c === 'italic' || c === 'it') return trimmed ? mapAsciiWithOffset(trimmed, 0x1d608, 0x1d622) : `Usage: \`${prefix}italic WASBOT\``;
   if (c === 'mono' || c === 'codefont') return trimmed ? mapAsciiWithOffset(trimmed, 0x1d670, 0x1d68a) : `Usage: \`${prefix}mono WASBOT\``;
   if (c === 'bubble' || c === 'circled') return trimmed ? mapAsciiWithOffset(trimmed, 0x24b6, 0x24d0) : `Usage: \`${prefix}bubble WASBOT\``;
