@@ -42,7 +42,7 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'getjids', aliases: ['jids', 'listjids'], category: 'Levanter Group & Admin', usage: 'getjids', description: 'Fetch and list all active WhatsApp group and chat JIDs.' },
   { cmd: 'setabout', aliases: ['setbio', 'bio2'], category: 'Levanter Group & Admin', usage: 'setabout <text>', description: 'Update your WhatsApp profile About / Bio text.' },
   { cmd: 'setstatus', aliases: ['statusset', 'story'], category: 'Levanter Group & Admin', usage: 'setstatus <text>', description: 'Post a WhatsApp Status text update to status@broadcast.' },
-  { cmd: 'vv', aliases: ['viewonce'], category: 'Levanter Group & Admin', usage: 'vv (reply view-once)', description: 'Unwrap and re-send a replied View-Once photo, video, or audio.' },
+  { cmd: 'vv', aliases: ['viewonce', 'vb'], category: 'Levanter Group & Admin', usage: 'vv (reply view-once)', description: 'Unwrap and re-send a replied View-Once photo, video, or audio.' },
   { cmd: 'antivv', aliases: ['antiviewonce'], category: 'Levanter Group & Admin', usage: 'antivv on|off', description: 'Auto-capture incoming View-Once media and forward it safely.' },
   { cmd: 'antivvoicenote', aliases: ['antivvvoice'], category: 'Levanter Group & Admin', usage: 'antivvoicenote on|off', description: 'Automatically unlock and save incoming View-Once voice notes.' },
   { cmd: 'antivvideo', aliases: ['antivvvideo'], category: 'Levanter Group & Admin', usage: 'antivvideo on|off', description: 'Automatically unlock and save incoming View-Once videos.' },

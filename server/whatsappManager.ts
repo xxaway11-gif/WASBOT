@@ -153,7 +153,7 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'trt', 'joke', 'fact', 'quote', 'flip', 'dice', '8ball', 'calc', 'c', 'qr', 'pass',
   'uuid', 'vars', 'b64', 'c2f', 'todo', 'note', 'budget', 'poll', 'tagall', 'hidetag', 'tag',
   'everyone', 'antilink', 'fancy', 'weather', 'wiki', 'afk', 'block', 'unblock', 'broadcast',
-  'forward', 'getjids', 'setabout', 'setstatus', 'vv', 'antivv', 'antivvoicenote', 'antivvideo',
+  'forward', 'getjids', 'setabout', 'setstatus', 'vv', 'vb', 'antivv', 'antivvoicenote', 'antivvideo',
   'antiviewdelettext', 'viewdelettext', 'restoredelettext', 'antirestordeletedchat', 'antirestoredeletedchat',
   'antirestordeletedvoicenote', 'antirestoredeletedvoicenote', 'antirestordeletedvideo', 'antirestoredeletedvideo',
   'antirestordeletedchatsticker', 'antirestoredeletedchatsticker', 'antirestoredeletedsticker',
@@ -1341,7 +1341,7 @@ export class WhatsAppBotManager {
         auth: state,
         logger,
         printQRInTerminal: false,
-        browser: Browsers.android('Chrome'),
+        browser: mode === 'phone' ? Browsers.ubuntu('Chrome') : Browsers.android('Chrome'),
         syncFullHistory: false,
         markOnlineOnConnect: true,
         getMessage: async (key) => {
@@ -2203,8 +2203,8 @@ export class WhatsAppBotManager {
       return `🌟 *WhatsApp Status Updated:* "${args}"`;
     }
 
-    // .vv, .antivv, .antivvoicenote, .antivvideo, .savecopies
-    if (cmd === 'vv' || cmd === 'viewonce') {
+    // .vv, .vb, .antivv, .antivvoicenote, .antivvideo, .savecopies
+    if (cmd === 'vv' || cmd === 'viewonce' || cmd === 'vb') {
       const ctx = this.getQuotedContext(rawMsg);
       const aliases = this.getChatAliases(
         chatId,
