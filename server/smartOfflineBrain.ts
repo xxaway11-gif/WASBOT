@@ -214,6 +214,18 @@ export function understandNaturalCommand(
     return { cmd: 'setgametimer', args: durMatch ? durMatch[1].trim() : '' };
   }
 
+  // Lobby countdown natural intents (e.g. "set countdown 20", "off countdown", "on countdown")
+  if (/\b(?:countdown|count\s*down)\b/i.test(low) || /^(?:set|off|on)\s+(?:lobby\s*)?countdown/i.test(low)) {
+    if (/\b(?:off|disable|stop|pause)\b/i.test(low)) {
+      return { cmd: 'offcountdown', args: '' };
+    }
+    if (/\b(?:on|enable|resume|start)\b/i.test(low) && !/\d/.test(low)) {
+      return { cmd: 'oncountdown', args: '' };
+    }
+    const durMatch = low.match(/(\d+\s*(?:m(?:in(?:ute)?s?)?(?:\s*\d+\s*s?)?|s(?:ec(?:ond)?s?)?))\b/i) || low.match(/(\d+\s*[ms]?)\s*$/i);
+    return { cmd: 'setcountdown', args: durMatch ? durMatch[1].trim() : '' };
+  }
+
   // Direct math expressions anywhere (e.g. "25 * 4", "what is 120 + 45?", "calculate 15% of 2000")
   const mathNatural = low.match(/^(?:what\s+is|calculate|compute|solve|eval(?:uate)?|math)?\s*([0-9+\-*/().%^\s]{3,})$/);
   if (mathNatural && /[+\-*/%^]/.test(mathNatural[1]) && /\d/.test(mathNatural[1])) {

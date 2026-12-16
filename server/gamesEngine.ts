@@ -192,6 +192,8 @@ interface ChatSessionState {
 
 let gameTimerEnabled = true;
 let gameTimerSeconds = 30;
+let lobbyCountdownEnabled = true;
+let lobbyCountdownSeconds = 40;
 
 function getTurnTimeoutMs(): number {
   return gameTimerSeconds * 1000;
@@ -227,6 +229,35 @@ function refreshAllActiveTurnTimers(prefix: string): void {
   for (const s of chatSessions.values()) {
     if (s.status === 'playing') {
       armTurnTimeout(s, prefix);
+    }
+  }
+}
+
+function armLobbyCountdown(session: ChatSessionState, prefix: string): void {
+  if (session.lobbyTimer) {
+    clearTimeout(session.lobbyTimer);
+    session.lobbyTimer = null;
+  }
+  if (!lobbyCountdownEnabled || session.status !== 'lobby') {
+    session.expiresAt = null;
+    return;
+  }
+  const ms = lobbyCountdownSeconds * 1000;
+  session.expiresAt = Date.now() + ms;
+  const { chatId, roomId } = session;
+  session.lobbyTimer = setTimeout(() => {
+    if (!lobbyCountdownEnabled) return;
+    const current = chatSessions.get(chatId);
+    if (!current || current.roomId !== roomId || current.status !== 'lobby') return;
+    const msg = launchLobbyNow(chatId, prefix);
+    notifyChatAndClients(chatId, msg, current);
+  }, ms);
+}
+
+function refreshAllOpenLobbyCountdowns(prefix: string): void {
+  for (const s of chatSessions.values()) {
+    if (s.status === 'lobby') {
+      armLobbyCountdown(s, prefix);
     }
   }
 }
@@ -1043,7 +1074,7 @@ function initializeGameState(
     hostName,
     players: [{ id: hostId, name: hostName, score: 0, symbol: PLAYER_SYMBOLS[0] }],
     turnIndex: 0,
-    expiresAt: status === 'lobby' ? Date.now() + 40_000 : null,
+    expiresAt: status === 'lobby' && lobbyCountdownEnabled ? Date.now() + lobbyCountdownSeconds * 1000 : null,
     lobbyTimer: null,
     turnTimer: null,
     turnExpiresAt: null,
@@ -1245,19 +1276,17 @@ function startGameSession(
     return `${msg}\n\n👥 _Prefer friends instead of Bot? Start unlimited multiplayer with \`${prefix}mp ${session.slug}\`!_`;
   }
 
-  // Schedule 40-second real countdown
-  session.lobbyTimer = setTimeout(() => {
-    const current = chatSessions.get(chatId);
-    if (!current || current.roomId !== session.roomId || current.status !== 'lobby') return;
-    const msg = launchLobbyNow(chatId, prefix);
-    notifyChatAndClients(chatId, msg, current);
-  }, 40_000);
+  armLobbyCountdown(session, prefix);
+
+  const countdownLine = lobbyCountdownEnabled
+    ? `*${lobbyCountdownSeconds} seconds*`
+    : `*OFF (Manual Start with \`${prefix}go\`)*`;
 
   const openMsg = `🎮 *MULTIPLAYER LOBBY OPEN!*
 🏆 *Game:* *${session.title}* (${session.difficulty || 'Mid'})
 👑 *Host:* *${senderName}*
 👥 *Player Limit:* ♾️ *Unlimited*
-⏳ *Countdown:* *40 seconds* · *Turn Timer:* *${gameTimerEnabled ? `${gameTimerSeconds}s` : 'OFF'}*
+⏳ *Countdown:* ${countdownLine} · *Turn Timer:* *${gameTimerEnabled ? `${gameTimerSeconds}s` : 'OFF'}*
 
 👉 *Other players: type \`${prefix}enter\` (or \`enter\`) right now to join!*
 ⚡ *Players joined (1):* ${session.players[0].symbol} *${senderName}*
@@ -2188,6 +2217,44 @@ export function handleChatGameCommand(
     return `⏱️ *Game Timer Updated (.setgametimer)*\n• Turn timeout set to *${gameTimerSeconds}s* (Timer: *ON*).\n• Disable anytime with \`${prefix}offgametimer\`.`;
   }
 
+  if (cleanCmd === 'offcountdown' || cleanCmd === 'countdownoff') {
+    lobbyCountdownEnabled = false;
+    refreshAllOpenLobbyCountdowns(prefix);
+    return `⏸️ *Lobby Countdown Turned OFF (.offcountdown)*\n• Multiplayer lobbies stay open with *no auto-start countdown* until the host types \`${prefix}go\`.\n• Turn back on anytime with \`${prefix}oncountdown\` or \`${prefix}setcountdown 40\`.`;
+  }
+
+  if (cleanCmd === 'oncountdown' || cleanCmd === 'countdownon') {
+    lobbyCountdownEnabled = true;
+    refreshAllOpenLobbyCountdowns(prefix);
+    return `⏳ *Lobby Countdown Turned ON (.oncountdown)*\n• Multiplayer join countdown is now active at *${lobbyCountdownSeconds}s*.\n• Adjust duration anytime with \`${prefix}setcountdown <seconds>\` or turn off with \`${prefix}offcountdown\`.`;
+  }
+
+  if (cleanCmd === 'setcountdown' || cleanCmd === 'countdown') {
+    if (!trimmed) {
+      return `⏳ *Lobby Countdown Settings*\n• *Status:* ${lobbyCountdownEnabled ? 'ON' : 'OFF'}\n• *Duration:* *${lobbyCountdownSeconds}s*\n\n*Commands:*\n• \`${prefix}setcountdown 20\` (or \`60s\`, \`2m\`) — Set lobby wait countdown (5s–3600s)\n• \`${prefix}offcountdown\` — Wait indefinitely until host sends \`${prefix}go\`\n• \`${prefix}oncountdown\` — Re-enable lobby auto-start countdown`;
+    }
+    const low = trimmed.toLowerCase();
+    if (low === 'off' || low === '0' || low === 'disable') {
+      lobbyCountdownEnabled = false;
+      refreshAllOpenLobbyCountdowns(prefix);
+      return `⏸️ *Lobby Countdown Turned OFF (.offcountdown)*\n• Lobbies stay open until host sends \`${prefix}go\`.`;
+    }
+    if (low === 'on' || low === 'default' || low === 'reset') {
+      if (low === 'default' || low === 'reset') lobbyCountdownSeconds = 40;
+      lobbyCountdownEnabled = true;
+      refreshAllOpenLobbyCountdowns(prefix);
+      return `⏳ *Lobby Countdown Turned ON (.oncountdown)*\n• Lobby countdown set to *${lobbyCountdownSeconds}s*.`;
+    }
+    const parsed = parseGameTimerDuration(trimmed);
+    if (!parsed) {
+      return `Usage: \`${prefix}setcountdown <seconds>\` (e.g. \`${prefix}setcountdown 25\`, \`${prefix}setcountdown 1m\`, \`${prefix}offcountdown\`, \`${prefix}oncountdown\`).`;
+    }
+    lobbyCountdownSeconds = parsed;
+    lobbyCountdownEnabled = true;
+    refreshAllOpenLobbyCountdowns(prefix);
+    return `⏳ *Lobby Countdown Updated (.setcountdown)*\n• Multiplayer countdown set to *${lobbyCountdownSeconds}s* (Status: *ON*).\n• Turn off anytime with \`${prefix}offcountdown\`.`;
+  }
+
   if (cleanCmd === 'stop' || cleanCmd === 'quit') {
     const existing = chatSessions.get(chatId);
     if (!existing) return 'No active game or lobby in this chat.';
@@ -2203,10 +2270,12 @@ export function handleChatGameCommand(
     }
     const player = ensurePlayerInSession(existing, senderId, senderName);
     if (existing.status === 'lobby') {
-      const secs = Math.max(1, Math.ceil(((existing.expiresAt || Date.now()) - Date.now()) / 1000));
+      const countdownStatus = existing.expiresAt
+        ? `*${Math.max(1, Math.ceil((existing.expiresAt - Date.now()) / 1000))}s* remaining`
+        : `*OFF* (waiting for host \`${prefix}go\`)`;
       const roster = existing.players.map((p) => `${p.symbol} *${p.name}*`).join(', ');
       notifyChatAndClients(chatId, '', existing);
-      return `✅ ${player.symbol} *${player.name} entered the match!*\n👥 *Players (${existing.players.length} / ♾️):* ${roster}\n⏳ *Countdown:* *${secs}s* remaining`;
+      return `✅ ${player.symbol} *${player.name} entered the match!*\n👥 *Players (${existing.players.length} / ♾️):* ${roster}\n⏳ *Countdown:* ${countdownStatus}`;
     }
     return `✅ ${player.symbol} *${player.name}* joined the ongoing *${existing.title}* match! (${existing.players.length} players active)`;
   }
@@ -2398,7 +2467,7 @@ ${spotlightList}
 
   if (cleanCmd === 'mp' || cleanCmd === 'multi' || cleanCmd === 'lobby') {
     if (!trimmed) {
-      return `👥 *Unlimited Multiplayer Mode (40s Countdown · Turn Timer: ${gameTimerEnabled ? `${gameTimerSeconds}s` : 'OFF'})*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp miner\` (⛏️ Gold Rush Miner)\n• \`${prefix}mp aircraft\` (✈️ Sky Striker Jet)\n• \`${prefix}mp football\` (⚽ 3D Penalty Shootout)\n• \`${prefix}mp dicecasino\` (🎲 3D Dice Casino)\n• \`${prefix}mp spelling yoruba\` (🐝 Nigerian & World Spelling)\n• \`${prefix}mp snack\` (🍔 Snack Dash)`;
+      return `👥 *Unlimited Multiplayer Mode (Countdown: ${lobbyCountdownEnabled ? `${lobbyCountdownSeconds}s` : 'OFF'} · Turn Timer: ${gameTimerEnabled ? `${gameTimerSeconds}s` : 'OFF'})*\nNo player limit — anyone can join with \`${prefix}enter\`!\n\nStart any game:\n• \`${prefix}mp miner\` (⛏️ Gold Rush Miner)\n• \`${prefix}mp aircraft\` (✈️ Sky Striker Jet)\n• \`${prefix}mp football\` (⚽ 3D Penalty Shootout)\n• \`${prefix}mp dicecasino\` (🎲 3D Dice Casino)\n• \`${prefix}mp spelling yoruba\` (🐝 Nigerian & World Spelling)\n• \`${prefix}mp snack\` (🍔 Snack Dash)`;
     }
     const { isSkip, level, kept } = parseLaunchFlags(trimmed.split(/\s+/));
     const queryStr = kept.join(' ');

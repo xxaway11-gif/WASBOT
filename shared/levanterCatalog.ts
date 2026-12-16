@@ -120,6 +120,9 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'setgametimer', aliases: ['gametimer'], category: 'Games & Arcade', usage: 'setgametimer <seconds|2m>', description: 'Set the turn timeout duration for all chat games (default 30s, range 5s–3600s).' },
   { cmd: 'offgametimer', aliases: ['timeroff', 'gametimeroff'], category: 'Games & Arcade', usage: 'offgametimer', description: 'Turn off game turn timeouts so games run with unlimited time.' },
   { cmd: 'ongametimer', aliases: ['timeron', 'gametimeron'], category: 'Games & Arcade', usage: 'ongametimer', description: 'Turn the game turn timeout clock back on.' },
+  { cmd: 'setcountdown', aliases: ['countdown'], category: 'Games & Arcade', usage: 'setcountdown <seconds|2m>', description: 'Set multiplayer lobby join countdown duration (default 40s, range 5s–3600s).' },
+  { cmd: 'offcountdown', aliases: ['countdownoff'], category: 'Games & Arcade', usage: 'offcountdown', description: 'Disable multiplayer auto-start countdown so lobbies wait for host .go.' },
+  { cmd: 'oncountdown', aliases: ['countdownon'], category: 'Games & Arcade', usage: 'oncountdown', description: 'Turn the multiplayer lobby auto-start countdown back on.' },
 ];
 
 // 150 Text Encoders, Ciphers & Unicode Styles
