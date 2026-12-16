@@ -469,7 +469,7 @@ async function bootstrap() {
   // WhatsApp Connection Routes
   app.post('/api/whatsapp/connect-qr', async (req, res) => {
     try {
-      const companionMode = req.body?.companionMode === 'web' ? 'web' : 'android';
+      const companionMode = req.body?.companionMode === 'android' ? 'android' : 'web';
       const state = await botManager.connectWithQR(companionMode);
       res.json({ ok: true, state });
     } catch (err) {
@@ -480,8 +480,7 @@ async function bootstrap() {
   app.post('/api/whatsapp/connect-phone', async (req, res) => {
     try {
       const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
-      const companionMode = req.body?.companionMode === 'web' ? 'web' : 'android';
-      const state = await botManager.connectWithPhone(phoneNumber, companionMode);
+      const state = await botManager.connectWithPhone(phoneNumber, 'web');
       res.json({ ok: true, state });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Pairing failed' });

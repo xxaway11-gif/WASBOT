@@ -273,7 +273,7 @@ export class WhatsAppBotManager {
     botName: 'WASBOT',
     notes: [],
   };
-  private companionMode: 'android' | 'web' = 'android';
+  private companionMode: 'android' | 'web' = 'web';
   private vvDiagLogs: Array<{ time: string; event: string; detail: string }> = [];
   private blockedJids = new Set<string>();
   private ownerIntentionalUnblock = new Map<string, number>();
@@ -656,8 +656,8 @@ export class WhatsAppBotManager {
     } catch {
       // Fall back below
     }
-    // Existing sessions created before companion-mode.json were paired in Chrome Web mode
-    return this.hasSavedPairedSessionOnDisk() ? 'web' : 'android';
+    // Default to Safari (Mac OS)
+    return 'web';
   }
 
   private writeSavedCompanionMode(mode: 'android' | 'web'): void {
@@ -736,7 +736,7 @@ export class WhatsAppBotManager {
     return res;
   }
 
-  public async connectWithQR(companionMode: 'android' | 'web' = 'android'): Promise<WhatsAppPublicState> {
+  public async connectWithQR(companionMode: 'android' | 'web' = 'web'): Promise<WhatsAppPublicState> {
     this.wasAutoBooted = false;
     return this.startSocket('qr', null, true, companionMode);
   }
@@ -750,8 +750,7 @@ export class WhatsAppBotManager {
       throw new Error('Enter a valid international phone number with country code (7-15 digits, e.g. 2349049406677).');
     }
     this.wasAutoBooted = false;
-    // WhatsApp's companion_hello phone pairing RPC rejects Android descriptors with `bad-request`.
-    // Always use Chrome Web for Phone Number pairing; Android Companion mode is available via QR Code.
+    // Link as Safari (Mac OS) for Phone Number pairing
     return this.startSocket('phone', digits, true, 'web');
   }
 
@@ -768,7 +767,7 @@ export class WhatsAppBotManager {
       this.pushLog(
         'system',
         'Auto-Sync',
-        `Found saved WhatsApp session on disk (${savedCompanion === 'android' ? 'Android Companion' : 'Chrome Web'}). Auto-reconnecting...`
+        `Found saved WhatsApp session on disk (${savedCompanion === 'android' ? 'Android Companion' : 'Safari (Mac OS)'}). Auto-reconnecting...`
       );
       await this.startSocket('qr', null, false, savedCompanion);
       return;
@@ -1951,8 +1950,8 @@ export class WhatsAppBotManager {
   ): Promise<WhatsAppPublicState> {
     await this.cleanupSocketOnly();
     const requestedCompanion: 'android' | 'web' =
-      companionMode ?? (freshAuth ? 'android' : this.readSavedCompanionMode());
-    // WhatsApp rejects Android Companion on phone pairing codes (`bad-request`), so force Web for phone pairing.
+      companionMode ?? (freshAuth ? 'web' : this.readSavedCompanionMode());
+    // Phone pairing links as Safari (Mac OS); QR Code defaults to Safari (Mac OS) with optional Android Companion.
     const activeCompanion: 'android' | 'web' = mode === 'phone' ? 'web' : requestedCompanion;
     if (freshAuth) {
       fs.rmSync(this.authDir, { recursive: true, force: true });
@@ -1986,7 +1985,7 @@ export class WhatsAppBotManager {
         auth: state,
         logger,
         printQRInTerminal: false,
-        browser: activeCompanion === 'android' ? Browsers.android('13') : Browsers.macOS('Chrome'),
+        browser: activeCompanion === 'android' ? Browsers.android('13') : Browsers.macOS('Safari'),
         connectTimeoutMs: 60_000,
         qrTimeout: mode === 'phone' ? 180_000 : 60_000,
         syncFullHistory: false,
@@ -2134,7 +2133,7 @@ export class WhatsAppBotManager {
             const wasAndroid = activeCompanion === 'android';
             await this.disconnect(true);
             this.lastError = wasAndroid
-              ? 'WhatsApp rejected Android Companion linking (common on WhatsApp Business accounts). Switch Device Profile to "Chrome Web" or use Phone Number pairing.'
+              ? 'WhatsApp rejected Android Companion linking. Switch Device Profile to "Safari (Mac OS)" or use Phone Number pairing.'
               : 'Device logged out from WhatsApp. Link again to reconnect.';
             this.emitState();
           } else if (this.reconnectAttempts < 8 && hasPairedCreds) {
@@ -3500,7 +3499,7 @@ export class WhatsAppBotManager {
         if (ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId)) {
           const modeAdvice =
             this.companionMode === 'web'
-              ? `\n• *Why:* This session is linked as *Chrome (Web)*, so WhatsApp's servers strip View-Once encryption keys before sending them to the bot.\n• *Fix:* Tap *Unlink Device* in the Connect tab and re-link using *Android Companion Mode* (selected by default) so WhatsApp delivers View-Once keys.`
+              ? `\n• *Linked As:* *Safari (Mac OS)* — WhatsApp's servers withheld View-Once keys for this message.\n• Reply to a fresh incoming View-Once before opening it on your phone (or try QR Code → Android Companion on regular WhatsApp).`
               : `\n• Reply to a fresh incoming View-Once before opening it on your phone.`;
           return `🔓 *View-Once Extractor (${p}${cmd})*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.${modeAdvice}${enableHint}`;
         }
