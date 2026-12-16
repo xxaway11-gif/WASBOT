@@ -196,7 +196,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                 </div>
                 <div className="text-slate-500 dark:text-slate-400">
                   {companionMode === 'web'
-                    ? 'Safari (Mac OS) — default reliable companion profile.'
+                    ? 'Ubuntu (Chrome) — default reliable profile for .vv & media.'
                     : 'Android Companion (Regular WhatsApp only).'}
                 </div>
               </div>
@@ -210,7 +210,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  Safari (Mac OS)
+                  Ubuntu (Chrome)
                 </button>
                 <button
                   type="button"
@@ -234,7 +234,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                   Active WhatsApp Session
                 </div>
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-200">
-                  {whatsapp.companionMode === 'android' ? 'Android Companion' : 'Safari (Mac OS)'}
+                  {whatsapp.companionMode === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}
                 </span>
               </div>
               <div className="text-xl font-display font-bold text-slate-900 dark:text-white">

@@ -292,7 +292,10 @@ export class WhatsAppBotManager {
   private savedMediaCopyCount = 0;
   private lastVvDiagnostic: string | null = null;
   private unavailableViewOnceIds = new Set<string>();
-  private unavailableViewOnceInfoById = new Map<string, { key: NonNullable<WAMessage['key']>; timestamp: number }>();
+  private unavailableViewOnceInfoById = new Map<
+    string,
+    { key: NonNullable<WAMessage['key']>; timestamp: number; pdoRequestedAt?: number }
+  >();
   private lastViewOnceByChat = new Map<string, WAMessage>();
   private lastViewOnceGlobal: WAMessage | null = null;
   private lastViewOnceRecordByChat = new Map<string, SavedMediaRecord>();
@@ -656,7 +659,7 @@ export class WhatsAppBotManager {
     } catch {
       // Fall back below
     }
-    // Default to Safari (Mac OS)
+    // Default to Ubuntu (Chrome)
     return 'web';
   }
 
@@ -750,7 +753,7 @@ export class WhatsAppBotManager {
       throw new Error('Enter a valid international phone number with country code (7-15 digits, e.g. 2349049406677).');
     }
     this.wasAutoBooted = false;
-    // Link as Safari (Mac OS) for Phone Number pairing
+    // Link as Ubuntu (Chrome) for Phone Number pairing
     return this.startSocket('phone', digits, true, 'web');
   }
 
@@ -767,7 +770,7 @@ export class WhatsAppBotManager {
       this.pushLog(
         'system',
         'Auto-Sync',
-        `Found saved WhatsApp session on disk (${savedCompanion === 'android' ? 'Android Companion' : 'Safari (Mac OS)'}). Auto-reconnecting...`
+        `Found saved WhatsApp session on disk (${savedCompanion === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}). Auto-reconnecting...`
       );
       await this.startSocket('qr', null, false, savedCompanion);
       return;
@@ -1632,7 +1635,7 @@ export class WhatsAppBotManager {
         const sent = await sendWithFallback({
           audio: rec.buffer,
           mimetype: rec.mimetype || 'audio/mp4',
-          ptt: true,
+          ptt: Boolean(rec.ptt),
         });
         this.trackSentMessage(sent?.key?.id, sent?.key, destJid, sent);
         if (captionText) {
@@ -1913,7 +1916,7 @@ export class WhatsAppBotManager {
 
     const saved = this.storeMediaInVault({
       msgId: msgId || `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      chatId: destJid,
+      chatId: targetMsg.key?.remoteJid || destJid,
       sender: targetMsg.pushName || 'Sender',
       kind: details.kind,
       isViewOnce: details.isViewOnce,
@@ -1951,7 +1954,7 @@ export class WhatsAppBotManager {
     await this.cleanupSocketOnly();
     const requestedCompanion: 'android' | 'web' =
       companionMode ?? (freshAuth ? 'web' : this.readSavedCompanionMode());
-    // Phone pairing links as Safari (Mac OS); QR Code defaults to Safari (Mac OS) with optional Android Companion.
+    // Phone pairing links as Ubuntu (Chrome); QR Code defaults to Ubuntu (Chrome) with optional Android Companion.
     const activeCompanion: 'android' | 'web' = mode === 'phone' ? 'web' : requestedCompanion;
     if (freshAuth) {
       fs.rmSync(this.authDir, { recursive: true, force: true });
@@ -1985,11 +1988,14 @@ export class WhatsAppBotManager {
         auth: state,
         logger,
         printQRInTerminal: false,
-        browser: activeCompanion === 'android' ? Browsers.android('13') : Browsers.macOS('Safari'),
+        browser:
+          activeCompanion === 'android'
+            ? Browsers.android('Chrome')
+            : ['Ubuntu', 'Chrome', '20.0.04'],
         connectTimeoutMs: 60_000,
         qrTimeout: mode === 'phone' ? 180_000 : 60_000,
         syncFullHistory: false,
-        markOnlineOnConnect: true,
+        markOnlineOnConnect: false,
         placeholderResendCache: this.placeholderResendCache,
         getMessage: async (key) => {
           if (!key?.id) return undefined;
@@ -2133,7 +2139,7 @@ export class WhatsAppBotManager {
             const wasAndroid = activeCompanion === 'android';
             await this.disconnect(true);
             this.lastError = wasAndroid
-              ? 'WhatsApp rejected Android Companion linking. Switch Device Profile to "Safari (Mac OS)" or use Phone Number pairing.'
+              ? 'WhatsApp rejected Android Companion linking. Switch Device Profile to "Ubuntu (Chrome)" or use Phone Number pairing.'
               : 'Device logged out from WhatsApp. Link again to reconnect.';
             this.emitState();
           } else if (this.reconnectAttempts < 8 && hasPairedCreds) {
@@ -2308,10 +2314,12 @@ export class WhatsAppBotManager {
               Boolean((msg.key as { isViewOnce?: boolean } | undefined)?.isViewOnce) ||
               msg.messageStubParameters?.[0] === 'Message absent from node';
             if (isVoStub && msg.key?.id && msg.key?.remoteJid) {
+              const canRequestPdo = typeof sock.requestPlaceholderResend === 'function';
               this.unavailableViewOnceIds.add(msg.key.id);
               this.unavailableViewOnceInfoById.set(msg.key.id, {
                 key: msg.key,
                 timestamp: this.extractMsgTimestamp(msg),
+                ...(canRequestPdo ? { pdoRequestedAt: Date.now() } : {}),
               });
               if (this.unavailableViewOnceIds.size > 120) {
                 const oldest = this.unavailableViewOnceIds.values().next().value;
@@ -2321,7 +2329,7 @@ export class WhatsAppBotManager {
                 }
               }
               // Actively request PDO Placeholder Resend from primary phone (Baileys skips view_once_unavailable_fanout by default)
-              if (typeof sock.requestPlaceholderResend === 'function') {
+              if (canRequestPdo) {
                 const cleanKey = {
                   remoteJid: msg.key.remoteJid,
                   fromMe: Boolean(msg.key.fromMe),
@@ -2337,6 +2345,10 @@ export class WhatsAppBotManager {
               );
             }
             continue;
+          }
+          if (msg.key.id) {
+            this.unavailableViewOnceIds.delete(msg.key.id);
+            this.unavailableViewOnceInfoById.delete(msg.key.id);
           }
           if (msg.key.id && this.sentMessageIds.has(msg.key.id)) continue;
           const remoteJid = msg.key.remoteJid;
@@ -3350,7 +3362,7 @@ export class WhatsAppBotManager {
                   remoteJid: wireJid,
                   id: ctx?.stanzaId || `${Date.now()}`,
                   fromMe: inferredFromMe,
-                  participant: ctx?.participant,
+                  ...(wireJid.endsWith('@g.us') && ctx?.participant ? { participant: ctx.participant } : {}),
                 },
                 message: directQuoted,
               } as WAMessage;
@@ -3364,11 +3376,11 @@ export class WhatsAppBotManager {
           }
         }
 
-        // 3.2) Fallback: check chat's latest View-Once record/message when quoted ID is from another device or stub wrapper
+        // 3.2) Exact-ID check against lastViewOnceRecordByChat (only fallback to another message if user didn't quote a specific View-Once)
         if (ctx?.stanzaId && !isVv3) {
           for (const a of aliases) {
             const chatVoRec = this.lastViewOnceRecordByChat.get(a);
-            if (chatVoRec && Date.now() - Date.parse(chatVoRec.savedAt) < 10 * 60_000) {
+            if (chatVoRec && chatVoRec.msgId === ctx.stanzaId) {
               const cap = chatVoRec.caption ? `${openCaption}\n💬 ${chatVoRec.caption}` : openCaption;
               const ok = await this.sendMediaRecord(destJid, chatVoRec, cap, quoteForDest, sendOpts);
               if (ok) {
@@ -3379,11 +3391,14 @@ export class WhatsAppBotManager {
           }
         }
 
-        // 3.5) If media keys were stripped/unavailable, clear any prior pending lock & trigger PDO Placeholder Resend from phone
+        // 3.5) If media keys were stripped/unavailable, request PDO Placeholder Resend from phone (without cancelling an active in-flight PDO)
         if (ctx?.stanzaId && typeof this.sock.requestPlaceholderResend === 'function') {
-          await this.placeholderResendCache.del(ctx.stanzaId);
-          const pdoKeysToTry = [
-            cachedStub?.key?.id
+          const pdoAgeMs = cachedStub?.pdoRequestedAt ? Date.now() - cachedStub.pdoRequestedAt : Infinity;
+          const shouldDispatchPdo = !cachedStub?.pdoRequestedAt || pdoAgeMs > 9000;
+
+          if (shouldDispatchPdo) {
+            await this.placeholderResendCache.del(ctx.stanzaId);
+            const pdoKey = cachedStub?.key?.id
               ? {
                   remoteJid: cachedStub.key.remoteJid || wireJid,
                   fromMe: Boolean(cachedStub.key.fromMe),
@@ -3394,28 +3409,27 @@ export class WhatsAppBotManager {
                   remoteJid: wireJid,
                   fromMe: inferredFromMe,
                   id: ctx.stanzaId,
-                  ...(ctx.participant ? { participant: ctx.participant } : {}),
-                },
-          ];
-          if (chatId !== wireJid && !chatId.endsWith('@lid')) {
-            pdoKeysToTry.push({
-              remoteJid: chatId,
-              fromMe: inferredFromMe,
-              id: ctx.stanzaId,
-              ...(ctx.participant ? { participant: ctx.participant } : {}),
+                  ...(wireJid.endsWith('@g.us') && ctx.participant ? { participant: ctx.participant } : {}),
+                };
+            this.unavailableViewOnceInfoById.set(ctx.stanzaId, {
+              key: pdoKey,
+              timestamp: cachedStub?.timestamp || Math.floor(Date.now() / 1000),
+              pdoRequestedAt: Date.now(),
             });
-          }
-
-          for (const pdoKey of pdoKeysToTry) {
             try {
-              void this.sock.requestPlaceholderResend(pdoKey).catch(() => {});
+              void this.sock
+                .requestPlaceholderResend(pdoKey, {
+                  key: pdoKey,
+                  messageTimestamp: cachedStub?.timestamp || Math.floor(Date.now() / 1000),
+                })
+                .catch(() => {});
             } catch {
               // Ignore PDO resend dispatch error
             }
           }
 
-          for (let attempt = 0; attempt < 16; attempt++) {
-            await new Promise((r) => setTimeout(r, 360));
+          for (let attempt = 0; attempt < 28; attempt++) {
+            await new Promise((r) => setTimeout(r, 350));
             if (this.mediaVault.has(ctx.stanzaId)) {
               const recoveredRec = this.mediaVault.get(ctx.stanzaId)!;
               const cap = isVv3
@@ -3499,7 +3513,7 @@ export class WhatsAppBotManager {
         if (ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId)) {
           const modeAdvice =
             this.companionMode === 'web'
-              ? `\n• *Linked As:* *Safari (Mac OS)* — WhatsApp's servers withheld View-Once keys for this message.\n• Reply to a fresh incoming View-Once before opening it on your phone (or try QR Code → Android Companion on regular WhatsApp).`
+              ? `\n• *Linked As:* *Ubuntu (Chrome)* — WhatsApp's servers withheld View-Once keys for this message.\n• Reply to a fresh incoming View-Once before opening it on your phone (if you linked previously under Safari/Mac OS, click *Unlink Device* and re-pair once as *Ubuntu (Chrome)*).`
               : `\n• Reply to a fresh incoming View-Once before opening it on your phone.`;
           return `🔓 *View-Once Extractor (${p}${cmd})*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.${modeAdvice}${enableHint}`;
         }
