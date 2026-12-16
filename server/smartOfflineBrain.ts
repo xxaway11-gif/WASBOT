@@ -46,12 +46,12 @@ const KNOWN_COMMANDS_FOR_FUZZY: string[] = (() => {
     'uptime', 'keepalive', 'backup', 'offline', 'clearchat', 'clear', 'cls', 'wipechat',
     'games', 'allgames', 'glist', 'arcade', 'start', 'play', 'mp', 'multi', 'lobby', 'enter', 'join',
     'go', 'begin', 'players', 'stop', 'move', 'random', 'randomgame', 'randgame', 'autogen', 'autogame',
-    'generate', 'creategame', 'setup', 'skip', 'snake', 'snack', 'ttt', 'football', 'dicecasino',
+    'generate', 'creategame', 'setup', 'skip', 'nextgame', 'next', 'prevgame', 'prev', 'restart', 'rematch', 'replay', 'hint', 'clue', 'board', 'showboard', 'snake', 'snack', 'ttt', 'football', 'dicecasino',
     'wordcross', 'spelling', '2048', 'mine', 'wcg', 'guess', 'trivia', 'math', 'hangman', 'wordle', 'rps',
     'miner', 'goldminer', 'aircraft', 'jet', 'plane', 'fighter',
     'vv', 'vb', 'antivv', 'antivvoicenote', 'antivvideo', 'antiviewdelettext', 'viewdelettext',
     'showdeletedchats', 'shoulddeletedtext', 'restoredelettext', 'antirestordeletedchat',
-    'antirestordeletedvoicenote', 'antirestordeletedvideo', 'antirestordeletedchatsticker',
+    'antirestordeletedvoicenote', 'antirestordeletedvideo', 'antirestoredeletedsticker',
     'antiunblockself', 'anticannotblockme', 'antusercannotblockme',
     'antoldchatsync', 'antnewchatsync', 'antsyncandrestorallchatold&new', 'antrestoralldeletedchatandsync',
     'block', 'unblock', 'broadcast', 'forward', 'getjids', 'setabout', 'setstatus',
@@ -59,8 +59,10 @@ const KNOWN_COMMANDS_FOR_FUZZY: string[] = (() => {
     'tagall', 'hidetag', 'warn', 'resetwarn', 'mute', 'unmute', 'kick', 'add', 'promote', 'demote',
     'invite', 'revoke', 'poll', 'afk', 'ison', 'sticker', 'qr', 'trt', 'translate', 'calc', 'pass',
     'uuid', 'time', 'color', 'budget', 'todo', 'note', 'remind', 'weather', 'wiki', 'news', 'tts',
+    'browse', 'browser', 'web', 'website', 'url', 'search', 'google', 'ddg', 'lookup', 'define',
+    'plan', 'trip', 'travel', 'flight', 'hotel', 'shop', 'buy', 'compare', 'recommend', 'email',
     'joke', 'fact', 'quote', 'riddle', 'truth', 'dare', 'wyr', '8ball', 'flip', 'dice', 'rand', 'pick',
-    'ai', 'ask', 'gpt', 'gemini', 'motivate', 'story', 'poem', 'plan', 'advice',
+    'ai', 'ask', 'gpt', 'gemini', 'motivate', 'story', 'poem', 'advice',
   ]);
   for (const cap of ALL_CAPABILITIES) {
     set.add(cap.cmd.toLowerCase());
@@ -126,6 +128,23 @@ export function findClosestCommand(rawCmd: string): string | null {
     airoplane: 'aircraft',
     airplane: 'aircraft',
     jetfighter: 'aircraft',
+    nextg: 'nextgame',
+    anothergame: 'nextgame',
+    switchgame: 'nextgame',
+    changegame: 'nextgame',
+    playnext: 'nextgame',
+    skipgame: 'nextgame',
+    prevgame: 'prevgame',
+    previousgame: 'prevgame',
+    restartgame: 'restart',
+    playagain: 'restart',
+    rematch: 'restart',
+    replay: 'restart',
+    tryagain: 'restart',
+    givehint: 'hint',
+    showhint: 'hint',
+    showboard: 'board',
+    redraw: 'board',
   };
   if (directAliases[c]) return directAliases[c];
 
@@ -143,6 +162,204 @@ export function findClosestCommand(rawCmd: string): string | null {
     }
   }
   return bestCmd;
+}
+
+const COMPOUND_VOCAB = [
+  'multiplayer', 'antiviewonce', 'antivoicenote', 'countdown', 'leaderboard', 'minesweeper',
+  'crossword', 'wordcross', 'dicecasino', 'playground', 'calculator', 'translate', 'password',
+  'aircraft', 'airplane', 'football', 'spelling', 'hangman', 'reaction', 'unlocking',
+  'generate', 'another', 'previous', 'restart', 'rematch', 'refresh', 'recover', 'restore',
+  'disable', 'enable', 'deleted', 'messages', 'message', 'command', 'commands', 'players',
+  'question', 'switch', 'change', 'replay', 'redraw', 'screen', 'status', 'uptime', 'server',
+  'unlock', 'unwrap', 'random', 'sudoku', 'wordle', 'trivia', 'memory', 'soccer', 'snacks',
+  'search', 'browse', 'browser', 'website', 'internet', 'google', 'lookup', 'weather', 'define',
+  'compare', 'recommend', 'flight', 'hotel', 'travel', 'delete', 'shield', 'medium', 'create',
+  'games', 'game', 'next', 'prev', 'back', 'play', 'start', 'stop', 'quit', 'exit', 'skip',
+  'hint', 'clue', 'help', 'menu', 'list', 'find', 'show', 'view', 'open', 'make', 'tell',
+  'give', 'take', 'turn', 'move', 'jump', 'step', 'swap', 'more', 'less', 'fast', 'slow',
+  'hard', 'easy', 'mid', 'mode', 'diff', 'level', 'time', 'timer', 'clock', 'auto', 'gen',
+  'new', 'old', 'all', 'add', 'set', 'get', 'off', 'on', 'no', 'to', 'me', 'my', 'a', 'the',
+  'chat', 'chats', 'clear', 'clean', 'wipe', 'sync', 'save', 'copy', 'voice', 'note',
+  'video', 'photo', 'sticker', 'block', 'unblock', 'snake', 'snack', 'miner', 'gold', 'jet',
+  'plane', 'ttt', '2048', 'mine', 'simon', 'rps', 'wcg', 'guess', 'math', 'calc', 'qr',
+  'pass', 'uuid', 'joke', 'fact', 'quote', 'flip', 'coin', 'dice', 'roll', 'ping', 'alive',
+  'speed', 'board', 'score', 'scores', 'rank', 'vv', 'viewonce', 'once', 'wiki', 'news',
+  'web', 'site', 'url', 'trip', 'shop', 'buy', 'plan', 'book', 'write', 'email', 'price',
+].sort((a, b) => b.length - a.length);
+
+function splitCommandTokens(rawCmd: string): string[] {
+  const spaced = rawCmd
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/([a-zA-Z])(\d+)/g, '$1 $2')
+    .replace(/(\d+)([a-zA-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .toLowerCase()
+    .trim();
+
+  const out: string[] = [];
+  for (const part of spaced.split(/\s+/)) {
+    let idx = 0;
+    while (idx < part.length) {
+      let matched: string | null = null;
+      for (const word of COMPOUND_VOCAB) {
+        if (part.startsWith(word, idx)) {
+          matched = word;
+          break;
+        }
+      }
+      if (matched) {
+        out.push(matched);
+        idx += matched.length;
+      } else {
+        // Collect unknown char run until next known vocab or end
+        let end = idx + 1;
+        while (end < part.length && !COMPOUND_VOCAB.some((w) => part.startsWith(w, end))) {
+          end++;
+        }
+        out.push(part.slice(idx, end));
+        idx = end;
+      }
+    }
+  }
+  return out.filter(Boolean);
+}
+
+export function resolveSmartRandomCommand(
+  rawCmd: string,
+  rawArgs: string,
+  hasActiveGame: boolean
+): InterpretedIntent | null {
+  const c = rawCmd.toLowerCase().trim();
+  const args = rawArgs.trim();
+  if (!c) return null;
+
+  const tokens = splitCommandTokens(c);
+  const joined = `${tokens.join(' ')} ${args.toLowerCase()}`.trim();
+  const tokSet = new Set(tokens);
+
+  // 1. Next / Previous / Switch / Restart Game intents (e.g. .nextgame, .switchtosnake, .playagain, .restartmatch)
+  if ((tokSet.has('next') || tokSet.has('another') || tokSet.has('swap')) && (tokSet.has('game') || tokSet.has('games') || tokSet.has('match') || tokSet.has('round') || tokens.length === 1)) {
+    return { cmd: 'nextgame', args };
+  }
+  if ((tokSet.has('prev') || tokSet.has('previous') || tokSet.has('back')) && (tokSet.has('game') || tokSet.has('match'))) {
+    return { cmd: 'prevgame', args };
+  }
+  if (tokSet.has('restart') || tokSet.has('rematch') || tokSet.has('replay') || (tokSet.has('reset') && tokSet.has('game')) || (tokSet.has('play') && tokSet.has('again'))) {
+    return { cmd: 'restart', args };
+  }
+  if (tokSet.has('hint') || tokSet.has('clue')) {
+    return { cmd: 'hint', args };
+  }
+  if (tokSet.has('board') && (tokSet.has('show') || tokSet.has('view') || tokSet.has('refresh') || tokSet.has('redraw') || tokens.length === 1)) {
+    return { cmd: 'board', args: '' };
+  }
+
+  // 2. Game switch / launch compounds (e.g. .playsnake, .startaircraft, .switchtominer, .open2048)
+  const gameHit = findGameKeywordInPhrase(joined);
+  if (gameHit && (tokSet.has('play') || tokSet.has('start') || tokSet.has('launch') || tokSet.has('open') || tokSet.has('switch') || tokSet.has('change') || tokSet.has('next') || tokSet.has('try') || tokens.length <= 2)) {
+    return {
+      cmd: tokSet.has('mp') || tokSet.has('multiplayer') ? 'mp' : 'start',
+      args: [gameHit.slug, args].filter(Boolean).join(' '),
+    };
+  }
+
+  // 3. Difficulty switch compounds (e.g. .hardmode, .easymode, .midlevel)
+  const lvTok = tokens.find((t) => t === 'easy' || t === 'hard' || t === 'mid' || t === 'medium');
+  if (lvTok && (tokSet.has('mode') || tokSet.has('level') || tokSet.has('diff') || tokSet.has('game'))) {
+    const cleanLv = lvTok === 'medium' ? 'mid' : lvTok;
+    return hasActiveGame
+      ? { cmd: 'restart', args: cleanLv }
+      : { cmd: 'random', args: `${cleanLv} skip` };
+  }
+
+  // 4. Timer & Countdown compounds (e.g. .turnofftimer, .moretime, .settimer45, .offclock)
+  if (tokSet.has('timer') || tokSet.has('clock') || (tokSet.has('more') && tokSet.has('time'))) {
+    if (tokSet.has('off') || tokSet.has('disable') || tokSet.has('stop') || tokSet.has('no')) {
+      return { cmd: 'offgametimer', args: '' };
+    }
+    if (tokSet.has('on') || tokSet.has('enable') || tokSet.has('resume')) {
+      return { cmd: 'ongametimer', args: '' };
+    }
+    const numTok = tokens.find((t) => /^\d+$/.test(t)) || args.match(/\d+/)?.[0];
+    return { cmd: 'setgametimer', args: numTok || (tokSet.has('more') ? '60' : '') };
+  }
+  if (tokSet.has('countdown')) {
+    if (tokSet.has('off') || tokSet.has('disable') || tokSet.has('no')) return { cmd: 'offcountdown', args: '' };
+    if (tokSet.has('on') || tokSet.has('enable')) return { cmd: 'oncountdown', args: '' };
+    const numTok = tokens.find((t) => /^\d+$/.test(t)) || args.match(/\d+/)?.[0];
+    return { cmd: 'setcountdown', args: numTok || '' };
+  }
+
+  // 5. All Games / Score / Leaderboard compounds
+  if ((tokSet.has('all') || tokSet.has('list') || tokSet.has('show') || tokSet.has('view')) && (tokSet.has('game') || tokSet.has('games'))) {
+    return { cmd: 'games', args: args || 'all' };
+  }
+  if (tokSet.has('score') || tokSet.has('scores') || tokSet.has('leaderboard') || (tokSet.has('top') && tokSet.has('players'))) {
+    return { cmd: 'players', args: '' };
+  }
+
+  // 6. Privacy / Anti-VV / Anti-Delete / ClearChat / Sync compounds
+  if ((tokSet.has('vv') || tokSet.has('viewonce') || (tokSet.has('view') && tokSet.has('once'))) && (tokSet.has('unlock') || tokSet.has('open') || tokSet.has('unwrap') || tokSet.has('show') || tokSet.has('get') || tokSet.has('save'))) {
+    return { cmd: 'vv', args };
+  }
+  if ((tokSet.has('clear') || tokSet.has('clean') || tokSet.has('wipe')) && (tokSet.has('chat') || tokSet.has('chats') || tokSet.has('screen') || tokSet.has('messages'))) {
+    return { cmd: 'clearchat', args: '' };
+  }
+  if ((tokSet.has('restore') || tokSet.has('recover') || tokSet.has('show') || tokSet.has('view')) && (tokSet.has('deleted') || tokSet.has('delete'))) {
+    if (tokSet.has('voice') || tokSet.has('note')) return { cmd: 'antirestordeletedvoicenote', args: 'restore' };
+    if (tokSet.has('video')) return { cmd: 'antirestordeletedvideo', args: 'restore' };
+    if (tokSet.has('sticker')) return { cmd: 'antirestordeletedchatsticker', args: 'restore' };
+    if (tokSet.has('show') || tokSet.has('view')) return { cmd: 'shoulddeletedtext', args: '' };
+    return { cmd: 'antrestoralldeletedchatandsync', args: '' };
+  }
+  if (tokSet.has('sync') && (tokSet.has('chat') || tokSet.has('chats') || tokSet.has('all'))) {
+    return { cmd: 'antsyncandrestorallchatold&new', args: '' };
+  }
+
+  // 7. Fun & Utility compounds (e.g. .tellmeajoke, .makeqr, .genpassword, .checkstatus, .showmenu)
+  if (tokSet.has('joke')) return { cmd: 'joke', args: '' };
+  if (tokSet.has('fact')) return { cmd: 'fact', args: '' };
+  if (tokSet.has('quote') || tokSet.has('quotes')) return { cmd: 'quote', args: '' };
+  if (tokSet.has('riddle')) return { cmd: 'riddle', args: '' };
+  if (tokSet.has('qr')) return { cmd: 'qr', args: args || 'https://wasbot.io' };
+  if (tokSet.has('pass') || tokSet.has('password')) return { cmd: 'pass', args: args || '16' };
+  if (tokSet.has('uuid')) return { cmd: 'uuid', args: '' };
+  if (tokSet.has('flip') || tokSet.has('coin')) return { cmd: 'flip', args: '' };
+  if (tokSet.has('dice') || tokSet.has('roll')) return { cmd: 'dice', args: args || '6' };
+  if (tokSet.has('ping') || tokSet.has('speed')) return { cmd: 'ping', args: '' };
+  if (tokSet.has('alive') || tokSet.has('uptime') || (tokSet.has('status') && (tokSet.has('bot') || tokSet.has('server') || tokSet.has('check')))) {
+    return { cmd: 'alive', args: '' };
+  }
+  if (tokSet.has('menu') || ((tokSet.has('list') || tokSet.has('show') || tokSet.has('all')) && (tokSet.has('command') || tokSet.has('commands') || tokSet.has('help')))) {
+    return { cmd: 'menu', args };
+  }
+
+  // 8. Live Browser / Search / Weather / Wiki / News / Define compounds
+  if (tokSet.has('browse') || tokSet.has('browser') || tokSet.has('website') || (tokSet.has('open') && (tokSet.has('web') || tokSet.has('site') || tokSet.has('url')))) {
+    return { cmd: 'browse', args };
+  }
+  if (tokSet.has('search') || tokSet.has('google') || tokSet.has('lookup') || tokSet.has('internet')) {
+    const remainder = tokens.filter((t) => !['search', 'google', 'lookup', 'internet', 'web', 'online', 'for', 'the'].includes(t)).join(' ');
+    return { cmd: 'search', args: args || remainder };
+  }
+  if (tokSet.has('weather')) {
+    const cityTok = tokens.filter((t) => !['check', 'get', 'show', 'weather', 'in', 'for'].includes(t)).join(' ');
+    return { cmd: 'weather', args: args || cityTok };
+  }
+  if (tokSet.has('wiki')) {
+    const topicTok = tokens.filter((t) => !['wiki', 'search', 'lookup', 'check'].includes(t)).join(' ');
+    return { cmd: 'wiki', args: args || topicTok };
+  }
+  if (tokSet.has('news')) {
+    const topicTok = tokens.filter((t) => !['news', 'latest', 'check', 'get', 'show', 'headlines'].includes(t)).join(' ');
+    return { cmd: 'news', args: args || topicTok };
+  }
+  if (tokSet.has('define')) {
+    const wordTok = tokens.filter((t) => !['define', 'meaning', 'of'].includes(t)).join(' ');
+    return { cmd: 'define', args: args || wordTok };
+  }
+
+  return null;
 }
 
 export interface InterpretedIntent {
@@ -289,6 +506,48 @@ export function understandNaturalCommand(
   }
 
   if (
+    /\b(next\s+game|another\s+game|switch\s+game|change\s+game|skip\s+game|play\s+next)\b/i.test(
+      low
+    )
+  ) {
+    return { cmd: 'nextgame', args: flagSuffix };
+  }
+
+  if (
+    /\b(prev(?:ious)?\s+game|last\s+game)\b/i.test(
+      low
+    )
+  ) {
+    return { cmd: 'prevgame', args: flagSuffix };
+  }
+
+  if (
+    /\b(restart\s+(?:the\s+)?game|play\s+again|rematch|replay\s+game|reset\s+game)\b/i.test(
+      low
+    )
+  ) {
+    return { cmd: 'restart', args: flagSuffix };
+  }
+
+  if (
+    hasActiveGame &&
+    /\b(give\s+(?:me\s+)?(?:a\s+)?hint|need\s+(?:a\s+)?hint|clue\s+please|show\s+hint)\b/i.test(
+      low
+    )
+  ) {
+    return { cmd: 'hint', args: '' };
+  }
+
+  if (
+    hasActiveGame &&
+    /\b(show\s+(?:the\s+)?board|refresh\s+board|redraw\s+board)\b/i.test(
+      low
+    )
+  ) {
+    return { cmd: 'board', args: '' };
+  }
+
+  if (
     /\b(random\s+game|play\s+something|surprise\s+me|any\s+game|pick\s+(?:a\s+)?game|i\s*'?m\s+bored|im\s+bored|bored|give\s+me\s+(?:a\s+)?game)\b/i.test(
       low
     )
@@ -348,6 +607,40 @@ export function understandNaturalCommand(
   }
   if (/\b(offline\s+mode|go\s+offline|work\s+offline)\b/i.test(low)) {
     return { cmd: 'offline', args: low.includes('off') && !low.includes('offline mode') ? 'off' : 'on' };
+  }
+
+  // Live Browser & Optional-Detail Natural Intents
+  if (!hasActiveGame && /^(?:https?:\/\/\S+|www\.\S+|[a-z0-9-]+\.(?:com|org|net|io|ai|ng|co|uk|dev|app|info|edu|gov)(?:\/\S*)?)$/i.test(trimmed)) {
+    return { cmd: 'browse', args: trimmed };
+  }
+  const openSiteMatch = trimmed.match(/^(?:browse|visit|open\s+(?:website|site|link|page)?|go\s+to)\s+((?:https?:\/\/|www\.)?\S+\.\S.*)$/i);
+  if (!hasActiveGame && openSiteMatch) {
+    return { cmd: 'browse', args: openSiteMatch[1].trim() };
+  }
+  const searchMatch = trimmed.match(/^(?:search(?:\s+the\s+web|\s+online|\s+google)?(?:\s+for)?|google|look\s*up|browse(?:\s+for)?|find\s+(?:info|online|out\s+about))\s*(.*)$/i);
+  if (searchMatch) {
+    return { cmd: 'search', args: (searchMatch[1] || '').trim() };
+  }
+  const weatherMatch = trimmed.match(/^(?:what'?s\s+the\s+|check\s+|get\s+)?weather(?:\s+(?:in|for|at))?\s*(.*)$/i);
+  if (weatherMatch) {
+    return { cmd: 'weather', args: (weatherMatch[1] || '').replace(/[?]+$/, '').trim() };
+  }
+  const newsMatch = trimmed.match(/^(?:latest|today'?s|check|get|show)?\s*news(?:\s+(?:about|on|for))?\s*(.*)$/i);
+  if (newsMatch) {
+    return { cmd: 'news', args: (newsMatch[1] || '').replace(/[?]+$/, '').trim() };
+  }
+  const wikiMatch = trimmed.match(/^(?:wikipedia|wiki|who\s+is|who\s+was)\s+(.+?)[?]*$/i);
+  if (wikiMatch) {
+    return { cmd: 'wiki', args: wikiMatch[1].trim() };
+  }
+  const defineMatch = trimmed.match(/^(?:define|definition\s+of|meaning\s+of)\s+(.+?)[?]*$/i);
+  if (defineMatch) {
+    return { cmd: 'define', args: defineMatch[1].trim() };
+  }
+  const broadTaskMatch = trimmed.match(/^(?:help\s+me\s+)?(plan\s+(?:a\s+)?trip|book\s+(?:a\s+)?(?:flight|hotel)|compare|shop|buy|recommend)$/i);
+  if (!hasActiveGame && broadTaskMatch) {
+    const word = broadTaskMatch[1].split(/\s+/)[0].toLowerCase();
+    return { cmd: word, args: '' };
   }
 
   return null;

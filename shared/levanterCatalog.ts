@@ -123,6 +123,11 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'setcountdown', aliases: ['countdown'], category: 'Games & Arcade', usage: 'setcountdown <seconds|2m>', description: 'Set multiplayer lobby join countdown duration (default 40s, range 5s–3600s).' },
   { cmd: 'offcountdown', aliases: ['countdownoff'], category: 'Games & Arcade', usage: 'offcountdown', description: 'Disable multiplayer auto-start countdown so lobbies wait for host .go.' },
   { cmd: 'oncountdown', aliases: ['countdownon'], category: 'Games & Arcade', usage: 'oncountdown', description: 'Turn the multiplayer lobby auto-start countdown back on.' },
+  { cmd: 'nextgame', aliases: ['next', 'switchgame', 'anothergame', 'changegame'], category: 'Games & Arcade', usage: 'nextgame [game]', description: 'Switch immediately to the next game in the 127-game 3D arcade (or specify a game).' },
+  { cmd: 'prevgame', aliases: ['prev'], category: 'Games & Arcade', usage: 'prevgame', description: 'Switch back to the previous game in the catalog.' },
+  { cmd: 'restart', aliases: ['rematch', 'replay', 'playagain'], category: 'Games & Arcade', usage: 'restart [easy|mid|hard]', description: 'Restart the current or last played game immediately.' },
+  { cmd: 'hint', aliases: ['clue'], category: 'Games & Arcade', usage: 'hint', description: 'Get a smart hint for the active word, puzzle, trivia, or Snake match.' },
+  { cmd: 'board', aliases: ['showboard', 'redraw'], category: 'Games & Arcade', usage: 'board', description: 'Re-render the live 3D game board image inside WhatsApp.' },
 ];
 
 // 150 Text Encoders, Ciphers & Unicode Styles

@@ -2063,32 +2063,33 @@ export const ThreeGameArena: React.FC<ThreeGameArenaProps> = ({ game, onScore })
       >
         <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
-        {/* Clean Top-Left HUD (No backdrop-blur over WebGL) */}
-        <div className="absolute top-3 left-3 max-w-[60%] px-3 py-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-xs text-slate-100 pointer-events-none truncate">
-          <span className="font-bold text-emerald-400">3D</span> · {hudText}
-        </div>
+        {/* Clean Top HUD Bar (No overlap on narrow screens, no backdrop-blur over WebGL) */}
+        <div className="absolute top-2.5 inset-x-2.5 flex items-center justify-between gap-2 pointer-events-none">
+          <div className="min-w-0 flex-1 max-w-[58%] sm:max-w-[65%] px-2.5 py-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-xs text-slate-100 truncate">
+            <span className="font-bold text-emerald-400">3D</span> · {hudText}
+          </div>
 
-        {/* Clean Top-Right Score + 30s Clock + Expand Toggle */}
-        <div className="absolute top-3 right-3 flex items-center gap-2">
-          <div
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900/95 border text-xs font-mono font-bold tabular-nums pointer-events-none ${
-              turnSec <= 8 ? 'border-rose-500 text-rose-400' : 'border-slate-700 text-emerald-400'
-            }`}
-          >
-            <Timer className="w-3.5 h-3.5" />
-            {turnSec}s
+          <div className="shrink-0 flex items-center gap-1.5 pointer-events-auto">
+            <div
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900/95 border text-xs font-mono font-bold tabular-nums pointer-events-none ${
+                turnSec <= 8 ? 'border-rose-500 text-rose-400' : 'border-slate-700 text-emerald-400'
+              }`}
+            >
+              <Timer className="w-3.5 h-3.5" />
+              {turnSec}s
+            </div>
+            <div className="px-2.5 py-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-xs font-mono font-bold text-white pointer-events-none tabular-nums whitespace-nowrap">
+              Score: {score}
+            </div>
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="p-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-slate-200 hover:border-emerald-500 cursor-pointer"
+              title={expanded ? 'Compact 3D view' : 'Expand 3D arena'}
+            >
+              {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
           </div>
-          <div className="px-3 py-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-xs font-mono font-bold text-white pointer-events-none tabular-nums">
-            Score: {score}
-          </div>
-          <button
-            type="button"
-            onClick={() => setExpanded((v) => !v)}
-            className="p-1.5 rounded-lg bg-slate-900/95 border border-slate-700 text-slate-200 hover:border-emerald-500 cursor-pointer"
-            title={expanded ? 'Compact 3D view' : 'Expand 3D arena'}
-          >
-            {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-          </button>
         </div>
 
         {/* Bottom Interactive Dock inside 3D Viewport */}

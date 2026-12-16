@@ -22,17 +22,20 @@ import { askGemini, translateWithGemini } from './geminiService.ts';
 import {
   findClosestCommand,
   isOfflineModeForced,
+  resolveSmartRandomCommand,
   setOfflineModeForced,
   smartOfflineAnswer,
   understandNaturalCommand,
 } from './smartOfflineBrain.ts';
 import {
+  getChatSessionVisualSnapshot,
   handleActiveGameReply,
   handleChatGameCommand,
   hasActiveChatGame,
   setMultiplayerNotifier,
   type MultiplayerRoomPublic,
 } from './gamesEngine.ts';
+import { renderGameBoardPng } from './gameBoardRenderer.ts';
 import { handleExtendedLevanterCommand } from './levanterCommands.ts';
 import {
   listCustomCommands,
@@ -42,6 +45,7 @@ import {
 } from './userStore.ts';
 import { ALL_CAPABILITIES, AI_ROLE_MAP } from '../shared/levanterCatalog.ts';
 import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
+import { buildOptionalDetailRequest, type PendingDetailRequest } from './webBrowserService.ts';
 
 export type ConnectionState =
   | 'disconnected'
@@ -165,8 +169,12 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'shoulddeletedchats', 'addcmd', 'delcmd', 'removecmd', 'mycmds', 'customcmds',
   'setgametimer', 'offgametimer', 'ongametimer', 'gametimer', 'timeroff', 'timeron',
   'setcountdown', 'offcountdown', 'oncountdown', 'countdown', 'countdownoff', 'countdownon',
+  'nextgame', 'next', 'prevgame', 'prev', 'switchgame', 'anothergame', 'changegame',
+  'restart', 'rematch', 'replay', 'playagain', 'hint', 'clue', 'board', 'showboard',
   'kick', 'add', 'promote', 'demote', 'mute', 'unmute', 'invite', 'revoke', 'gname', 'gdesc',
-  'ison', 'sticker',
+  'ison', 'sticker', 'browse', 'browser', 'web', 'website', 'url', 'search', 'google', 'ddg',
+  'lookup', 'internet', 'news', 'headlines', 'define', 'shop', 'buy', 'compare', 'flight',
+  'hotel', 'trip', 'travel', 'plan', 'recommend', 'email', 'essay', 'recipe',
 ]);
 
 interface CachedIncomingMsg {
@@ -248,12 +256,16 @@ export class WhatsAppBotManager {
   private savedMediaCopyCount = 0;
   private lastVvDiagnostic: string | null = null;
   private unavailableViewOnceIds = new Set<string>();
+  private unavailableViewOnceInfoById = new Map<string, { key: NonNullable<WAMessage['key']>; timestamp: number }>();
   private lastViewOnceByChat = new Map<string, WAMessage>();
   private lastViewOnceGlobal: WAMessage | null = null;
   private lastViewOnceRecordByChat = new Map<string, SavedMediaRecord>();
   private lastViewOnceRecordGlobal: SavedMediaRecord | null = null;
   private lastGameMsgKeyByChat = new Map<string, { key: NonNullable<WAMessage['key']>; timestamp: number }>();
+  private gameMessageKeysByChat = new Map<string, Array<{ key: NonNullable<WAMessage['key']>; timestamp: number }>>();
+  private botCleanedIds = new Set<string>();
   private sentKeysByChat = new Map<string, Array<{ key: NonNullable<WAMessage['key']>; timestamp: number }>>();
+  private pendingDetailByChat = new Map<string, PendingDetailRequest>();
 
   private extractMsgTimestamp(msg?: WAMessage | null): number {
     const rawTs = msg?.messageTimestamp;
@@ -283,19 +295,31 @@ export class WhatsAppBotManager {
     return this.getChatAliases(chatId).some((a) => selfSet.has(a));
   }
 
+  private markBotCleaned(id?: string | null): void {
+    if (!id) return;
+    this.botCleanedIds.add(id);
+    this.recentMessages.delete(id);
+    if (this.botCleanedIds.size > 300) {
+      const oldest = this.botCleanedIds.values().next().value;
+      if (oldest) this.botCleanedIds.delete(oldest);
+    }
+  }
+
   private async deleteMessageCleanly(
     activeSock: WASocket,
     chatId: string,
     entry: { key: NonNullable<WAMessage['key']>; timestamp: number }
   ): Promise<void> {
     if (!entry.key?.id) return;
+    this.markBotCleaned(entry.key.id);
+    const targetChat = entry.key.remoteJid || chatId;
     const cleanKey: WAMessage['key'] = {
-      remoteJid: entry.key.remoteJid || chatId,
+      remoteJid: targetChat,
       id: entry.key.id,
-      fromMe: entry.key.fromMe ?? true,
+      fromMe: Boolean(entry.key.fromMe),
       ...(entry.key.participant ? { participant: jidNormalizedUser(entry.key.participant) } : {}),
     };
-    // Use local deleteForMe ONLY (never send { delete } REVOKE which leaves "You deleted this message" tombstones)
+    // Use local deleteForMe ONLY — never send { delete } REVOKE so zero "You deleted this message" tombstones appear
     await activeSock
       .chatModify(
         {
@@ -305,9 +329,61 @@ export class WhatsAppBotManager {
             timestamp: entry.timestamp || Math.floor(Date.now() / 1000),
           },
         },
-        chatId
+        targetChat
       )
       .catch(() => {});
+  }
+
+  private trackGameMessage(
+    chatId: string,
+    key?: WAMessage['key'] | null,
+    timestamp?: number
+  ): void {
+    if (!key?.id || !chatId || chatId.startsWith('web-room-') || chatId === 'console-tester') return;
+    const normChat = jidNormalizedUser(chatId) || chatId;
+    const list = this.gameMessageKeysByChat.get(normChat) || [];
+    if (!list.some((item) => item.key.id === key.id)) {
+      list.push({
+        key: { ...key, remoteJid: key.remoteJid || chatId },
+        timestamp: timestamp || Math.floor(Date.now() / 1000),
+      });
+      if (list.length > 30) list.shift();
+      this.gameMessageKeysByChat.set(normChat, list);
+    }
+  }
+
+  private async clearChatGameMessages(
+    activeSock: WASocket,
+    chatId: string,
+    extraIncomingMsg?: WAMessage
+  ): Promise<void> {
+    const toDelete = new Map<string, { key: NonNullable<WAMessage['key']>; timestamp: number }>();
+
+    for (const alias of this.getChatAliases(chatId)) {
+      const list = this.gameMessageKeysByChat.get(alias);
+      if (list) {
+        for (const item of list) {
+          if (item.key?.id) toDelete.set(item.key.id, item);
+        }
+        this.gameMessageKeysByChat.delete(alias);
+      }
+      const prevBoard = this.lastGameMsgKeyByChat.get(alias);
+      if (prevBoard?.key?.id) {
+        toDelete.set(prevBoard.key.id, prevBoard);
+        this.lastGameMsgKeyByChat.delete(alias);
+      }
+    }
+
+    if (extraIncomingMsg?.key?.id) {
+      toDelete.set(extraIncomingMsg.key.id, {
+        key: extraIncomingMsg.key,
+        timestamp: this.extractMsgTimestamp(extraIncomingMsg),
+      });
+    }
+
+    for (const entry of toDelete.values()) {
+      await this.deleteMessageCleanly(activeSock, chatId, entry);
+    }
   }
 
   private async sendGameBoardOrEdit(
@@ -315,29 +391,45 @@ export class WhatsAppBotManager {
     chatId: string,
     text: string,
     stillPlaying: boolean,
-    quoteMsg?: WAMessage
+    quoteMsg?: WAMessage,
+    cleanIncomingMove = false
   ): Promise<WAMessage | undefined> {
-    const prevEntry = this.lastGameMsgKeyByChat.get(chatId);
-    const canEditInPlace =
-      Boolean(prevEntry?.key?.id) &&
-      Date.now() - (prevEntry!.timestamp || 0) * 1000 < 14 * 60 * 1000;
+    // Delete previous game board(s) + player's response cleanly without "You deleted this message" tombstones
+    await this.clearChatGameMessages(activeSock, chatId, cleanIncomingMove ? quoteMsg : undefined);
 
-    if (canEditInPlace && prevEntry) {
+    const snap = getChatSessionVisualSnapshot(chatId, true);
+    const shouldRenderImage = Boolean(snap && !text.startsWith('🛑'));
+    const boardPng = shouldRenderImage && snap ? renderGameBoardPng(snap) : null;
+    if (shouldRenderImage && !boardPng) {
+      this.pushLog('system', '3D Board', `Renderer returned null for ${snap?.engine || 'game'} (${chatId})`);
+    }
+
+    if (boardPng) {
+      let sentImg: WAMessage | undefined;
       try {
-        const edited = await activeSock.sendMessage(chatId, {
-          text,
-          edit: prevEntry.key,
-        });
-        if (edited?.key?.id) {
-          this.trackSentMessage(edited.key.id);
-        }
-        if (!stillPlaying) {
-          this.lastGameMsgKeyByChat.delete(chatId);
-        }
-        return edited;
-      } catch {
-        // Fall through to sending a fresh board message if edit window expired or failed
+        // When incoming move was deleted, avoid quoting it so its text bubble doesn't linger in a quote preview
+        sentImg = await activeSock.sendMessage(
+          chatId,
+          { image: boardPng, caption: text },
+          quoteMsg && !cleanIncomingMove ? { quoted: quoteMsg } : undefined
+        );
+      } catch (err) {
+        this.pushLog(
+          'system',
+          '3D Board',
+          `Image send failed: ${err instanceof Error ? err.message : 'Error'}`
+        );
+        sentImg = await activeSock
+          .sendMessage(chatId, { image: boardPng, caption: text })
+          .catch(() => undefined);
       }
+      if (sentImg?.key?.id) {
+        const ts = this.extractMsgTimestamp(sentImg);
+        this.trackSentMessage(sentImg.key.id, sentImg.key, chatId, sentImg);
+        this.trackGameMessage(chatId, sentImg.key, ts);
+      }
+      this.lastGameMsgKeyByChat.delete(chatId);
+      if (sentImg) return sentImg;
     }
 
     let sent: WAMessage | undefined;
@@ -345,19 +437,20 @@ export class WhatsAppBotManager {
       sent = await activeSock.sendMessage(
         chatId,
         { text },
-        !prevEntry && quoteMsg ? { quoted: quoteMsg } : undefined
+        quoteMsg && !cleanIncomingMove ? { quoted: quoteMsg } : undefined
       );
     } catch {
       sent = await activeSock.sendMessage(chatId, { text }).catch(() => undefined);
     }
     this.trackSentMessage(sent?.key?.id, sent?.key, chatId, sent);
-
-    if (stillPlaying && sent?.key?.id) {
-      this.lastGameMsgKeyByChat.set(chatId, {
-        key: sent.key,
-        timestamp: this.extractMsgTimestamp(sent),
-      });
-    } else if (!stillPlaying) {
+    if (sent?.key?.id) {
+      const ts = this.extractMsgTimestamp(sent);
+      this.trackGameMessage(chatId, sent.key, ts);
+      if (stillPlaying) {
+        this.lastGameMsgKeyByChat.set(chatId, { key: sent.key, timestamp: ts });
+      }
+    }
+    if (!stillPlaying) {
       this.lastGameMsgKeyByChat.delete(chatId);
     }
     return sent;
@@ -545,7 +638,12 @@ export class WhatsAppBotManager {
     this.welcomeSentForSession = false;
     this.sentMessageIds.clear();
     this.lastGameMsgKeyByChat.clear();
+    this.gameMessageKeysByChat.clear();
+    this.unavailableViewOnceIds.clear();
+    this.unavailableViewOnceInfoById.clear();
+    this.botCleanedIds.clear();
     this.sentKeysByChat.clear();
+    this.pendingDetailByChat.clear();
     this.pushLog('system', 'WASBOT.io', clearAuth ? 'Session disconnected and local auth cleared.' : 'Socket disconnected.');
     return this.getPublicState();
   }
@@ -633,7 +731,7 @@ export class WhatsAppBotManager {
   ): Record<string, unknown> | null {
     if (!msgContent || typeof msgContent !== 'object') return null;
     let cur: Record<string, unknown> | undefined | null = msgContent;
-    for (let depth = 0; depth < 7 && cur && typeof cur === 'object'; depth++) {
+    for (let depth = 0; depth < 10 && cur && typeof cur === 'object'; depth++) {
       const next: Record<string, unknown> | undefined =
         (cur.ephemeralMessage as { message?: Record<string, unknown> } | undefined)?.message ||
         (cur.deviceSentMessage as { message?: Record<string, unknown> } | undefined)?.message ||
@@ -642,7 +740,8 @@ export class WhatsAppBotManager {
         (cur.botInvokeMessage as { message?: Record<string, unknown> } | undefined)?.message ||
         (cur.associatedChildMessage as { message?: Record<string, unknown> } | undefined)?.message ||
         (cur.groupStatusMessage as { message?: Record<string, unknown> } | undefined)?.message ||
-        (cur.groupStatusMessageV2 as { message?: Record<string, unknown> } | undefined)?.message;
+        (cur.groupStatusMessageV2 as { message?: Record<string, unknown> } | undefined)?.message ||
+        ((cur.protocolMessage as { editedMessage?: Record<string, unknown> } | undefined)?.editedMessage);
       if (next && typeof next === 'object') {
         cur = next;
         continue;
@@ -671,6 +770,7 @@ export class WhatsAppBotManager {
         'audioMessage',
         'documentMessage',
         'stickerMessage',
+        'ptvMessage',
       ]) {
         const part = src[k] as
           | {
@@ -689,20 +789,31 @@ export class WhatsAppBotManager {
   }
 
   private extractViewOncePayload(msgContent: Record<string, unknown> | undefined | null): Record<string, unknown> | null {
-    const unwrapped = this.unwrapMessageContent(msgContent);
-    if (!unwrapped) return null;
+    let cur = this.unwrapMessageContent(msgContent);
+    for (let depth = 0; depth < 5 && cur && typeof cur === 'object'; depth++) {
+      const voWrapper =
+        (cur.viewOnceMessage as { message?: Record<string, unknown> } | undefined)?.message ||
+        (cur.viewOnceMessageV2 as { message?: Record<string, unknown> } | undefined)?.message ||
+        (cur.viewOnceMessageV2Extension as { message?: Record<string, unknown> } | undefined)?.message;
+      if (voWrapper) {
+        cur = this.unwrapMessageContent(voWrapper) || voWrapper;
+        // Strip viewOnce flag if still set on inner media object
+        for (const k of ['imageMessage', 'videoMessage', 'audioMessage', 'ptvMessage'] as const) {
+          const obj = cur[k] as Record<string, unknown> | undefined;
+          if (obj && typeof obj === 'object') {
+            return { [k === 'ptvMessage' ? 'videoMessage' : k]: { ...obj, viewOnce: false } };
+          }
+        }
+        return cur;
+      }
+      break;
+    }
 
-    const voWrapper =
-      (unwrapped.viewOnceMessage as { message?: Record<string, unknown> } | undefined)?.message ||
-      (unwrapped.viewOnceMessageV2 as { message?: Record<string, unknown> } | undefined)?.message ||
-      (unwrapped.viewOnceMessageV2Extension as { message?: Record<string, unknown> } | undefined)?.message;
-    if (voWrapper) return this.unwrapMessageContent(voWrapper) || voWrapper;
-
-    // Baileys v7 also marks imageMessage/videoMessage/audioMessage with direct viewOnce: true
-    for (const mediaKey of ['imageMessage', 'videoMessage', 'audioMessage'] as const) {
-      const mediaObj = unwrapped[mediaKey] as { viewOnce?: boolean } | undefined;
+    if (!cur) return null;
+    for (const mediaKey of ['imageMessage', 'videoMessage', 'audioMessage', 'ptvMessage'] as const) {
+      const mediaObj = cur[mediaKey] as { viewOnce?: boolean } | undefined;
       if (mediaObj && mediaObj.viewOnce) {
-        return { [mediaKey]: { ...mediaObj, viewOnce: false } };
+        return { [mediaKey === 'ptvMessage' ? 'videoMessage' : mediaKey]: { ...mediaObj, viewOnce: false } };
       }
     }
     return null;
@@ -783,13 +894,15 @@ export class WhatsAppBotManager {
     }
 
     for (const { src, vo } of candidates) {
-      for (const k of ['imageMessage', 'videoMessage', 'audioMessage', 'stickerMessage'] as const) {
+      for (const k of ['imageMessage', 'videoMessage', 'ptvMessage', 'audioMessage', 'stickerMessage'] as const) {
         const obj = src[k] as Record<string, unknown> | undefined;
         if (obj && typeof obj === 'object') {
+          const normalizedKey: 'imageMessage' | 'videoMessage' | 'audioMessage' | 'stickerMessage' =
+            k === 'ptvMessage' ? 'videoMessage' : k;
           const kind: MediaKind =
             k === 'imageMessage'
               ? 'image'
-              : k === 'videoMessage'
+              : k === 'videoMessage' || k === 'ptvMessage'
               ? 'video'
               : k === 'audioMessage'
               ? 'voicenote'
@@ -797,8 +910,8 @@ export class WhatsAppBotManager {
           const isViewOnce = vo || Boolean(obj.viewOnce);
           const cleanObj = isViewOnce ? { ...obj, viewOnce: false } : obj;
           return {
-            payload: { [k]: cleanObj },
-            innerType: k,
+            payload: { [normalizedKey]: cleanObj },
+            innerType: normalizedKey,
             kind,
             mediaObj: cleanObj,
             isViewOnce,
@@ -1409,10 +1522,14 @@ export class WhatsAppBotManager {
           this.reconnectAttempts = 0;
           this.userJid = sock.user?.id || null;
           this.userName = sock.user?.name || 'WhatsApp Device';
+          const sessionLabel =
+            this.mode === 'phone'
+              ? `Web Companion (${sock.authState.creds.platform || 'Chrome'})`
+              : `Android Companion (${sock.authState.creds.platform || 'mobile'})`;
           this.pushLog(
             'system',
             'WhatsApp',
-            `Connected as ${this.userName} (${this.userJid || 'active'}) · Android Companion (${sock.authState.creds.platform || 'mobile'}).`
+            `Connected as ${this.userName} (${this.userJid || 'active'}) · ${sessionLabel}.`
           );
 
           if (!this.welcomeSentForSession) {
@@ -1492,7 +1609,7 @@ export class WhatsAppBotManager {
       sock.ev.on('messages.update', async (updates) => {
         for (const item of updates) {
           const msgId = item.key?.id;
-          if (!msgId) continue;
+          if (!msgId || this.botCleanedIds.has(msgId)) continue;
           const upd = item.update as Record<string, unknown>;
           const stub = upd.messageStubType;
           const isRevoke = stub === 1 || stub === 68 || upd.message === null;
@@ -1545,16 +1662,36 @@ export class WhatsAppBotManager {
       sock.ev.on('messages.upsert', async ({ messages, type }) => {
         for (const msg of messages) {
           if (!msg.message) {
-            if ((msg.key as { isViewOnce?: boolean } | undefined)?.isViewOnce && msg.key?.id) {
+            const isVoStub =
+              Boolean((msg.key as { isViewOnce?: boolean } | undefined)?.isViewOnce) ||
+              msg.messageStubParameters?.[0] === 'Message absent from node';
+            if (isVoStub && msg.key?.id && msg.key?.remoteJid) {
               this.unavailableViewOnceIds.add(msg.key.id);
+              this.unavailableViewOnceInfoById.set(msg.key.id, {
+                key: msg.key,
+                timestamp: this.extractMsgTimestamp(msg),
+              });
               if (this.unavailableViewOnceIds.size > 120) {
                 const oldest = this.unavailableViewOnceIds.values().next().value;
-                if (oldest) this.unavailableViewOnceIds.delete(oldest);
+                if (oldest) {
+                  this.unavailableViewOnceIds.delete(oldest);
+                  this.unavailableViewOnceInfoById.delete(oldest);
+                }
+              }
+              // Actively request PDO Placeholder Resend from primary phone (Baileys skips view_once_unavailable_fanout by default)
+              if (typeof sock.requestPlaceholderResend === 'function') {
+                const cleanKey = {
+                  remoteJid: msg.key.remoteJid,
+                  fromMe: Boolean(msg.key.fromMe),
+                  id: msg.key.id,
+                  ...(msg.key.participant ? { participant: msg.key.participant } : {}),
+                };
+                void sock.requestPlaceholderResend(cleanKey, msg as unknown as Record<string, unknown>).catch(() => {});
               }
               this.pushLog(
                 'system',
                 'View-Once',
-                `WhatsApp delivered view_once_unavailable stub for ${msg.key.id} (re-link once in Connect with Android Companion mode).`
+                `View-Once stub ${msg.key.id} arrived without fanout keys — requested PDO resend from phone.`
               );
             }
             continue;
@@ -1582,14 +1719,14 @@ export class WhatsAppBotManager {
             msg.message.protocolMessage ||
             (unwrapped?.protocolMessage as typeof msg.message.protocolMessage | undefined);
 
-          // Capture Revoke / Deleted Texts & Media
+          // Capture Revoke / Deleted Texts & Media (ignore messages cleanly deleted by bot)
           if (
             (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) ||
             msg.messageStubType === 1 ||
             msg.messageStubType === 68
           ) {
             const targetId = protoMsg?.key?.id || msg.key.id;
-            if (targetId) {
+            if (targetId && !this.botCleanedIds.has(targetId)) {
               const cachedText = this.recentMessages.get(targetId);
               if (cachedText && this.isPluginOn('antiviewdelettext')) {
                 this.recordDeletedRecord(targetId, cachedText);
@@ -1669,7 +1806,8 @@ export class WhatsAppBotManager {
             const isGameTurnReply = replyMeta.isGameTurn;
 
             if (isGameTurnReply) {
-              await this.sendGameBoardOrEdit(sock, remoteJid, reply, hasGameAfter, msg);
+              // Automatically remove both players' moves + old board cleanly with zero "You deleted this message" tombstones
+              await this.sendGameBoardOrEdit(sock, remoteJid, reply, hasGameAfter, msg, true);
             } else {
               let sentMsg: WAMessage | undefined;
               try {
@@ -1801,7 +1939,9 @@ export class WhatsAppBotManager {
     }
 
     let withoutPrefix = '';
+    const skipOptionalDetailsPrompt = resolvedTypo;
     if (matchedPrefix) {
+      if (!resolvedTypo) this.pendingDetailByChat.delete(chatId);
       withoutPrefix = trimmed.slice(matchedPrefix.length).trim();
     } else {
       if (this.isPluginOn('games') && hasActiveChatGame(chatId)) {
@@ -1809,6 +1949,36 @@ export class WhatsAppBotManager {
         if (gameReply) {
           if (meta) meta.isGameTurn = true;
           return gameReply;
+        }
+      }
+
+      const pending = this.pendingDetailByChat.get(chatId);
+      if (pending) {
+        if (Date.now() > pending.expiresAt) {
+          this.pendingDetailByChat.delete(chatId);
+        } else {
+          const lowReply = trimmed.toLowerCase();
+          if (/^(?:cancel|nevermind|never\s*mind|abort|forget\s*it)$/i.test(lowReply)) {
+            this.pendingDetailByChat.delete(chatId);
+            return '👌 Cancelled that request.';
+          }
+          const isSkip = /^(?:skip|go|default|none|no\s*details?|anything|just\s*go)$/i.test(lowReply);
+          const resolvedArgs = isSkip
+            ? pending.defaultArgs
+            : pending.baseArgs
+            ? `${pending.baseArgs} ${trimmed}`.trim()
+            : trimmed;
+          this.pendingDetailByChat.delete(chatId);
+          return this.processIncomingText(
+            chatId,
+            `${p}${pending.cmd}${resolvedArgs ? ` ${resolvedArgs}` : ''}`,
+            senderName,
+            senderId,
+            forceAiFallback,
+            rawMsg,
+            true,
+            meta
+          );
         }
       }
 
@@ -1845,6 +2015,19 @@ export class WhatsAppBotManager {
     const spaceIdx = withoutPrefix.search(/\s/);
     let cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
     let args = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
+
+    if (!skipOptionalDetailsPrompt) {
+      if (cmd !== 'open' || !chatId.endsWith('@g.us')) {
+        const detailReq = buildOptionalDetailRequest(cmd, args, p);
+        if (detailReq) {
+          this.pendingDetailByChat.set(chatId, {
+            ...detailReq,
+            expiresAt: Date.now() + 5 * 60_000,
+          });
+          return detailReq.question;
+        }
+      }
+    }
 
     // Support spaced/natural prefixed game-timer & countdown commands
     if ((cmd === 'set' || cmd === 'off' || cmd === 'on' || cmd === 'game') && /^(?:game\s*)?timer/i.test(args)) {
@@ -2321,7 +2504,78 @@ export class WhatsAppBotManager {
           }
         }
 
-        // 4) When standalone `.vv` (not quoting a specific uncaptured View-Once), return latest cached View-Once
+        // 3.5) If media keys were stripped/unavailable, trigger Levanter/Baileys PDO Placeholder Resend from phone and await response
+        if (ctx?.stanzaId && typeof this.sock.requestPlaceholderResend === 'function') {
+          const cachedStub = this.unavailableViewOnceInfoById.get(ctx.stanzaId);
+          const selfSet = new Set<string>(
+            [this.getSelfJid(), this.sock.user?.id, (this.sock.user as { lid?: string } | undefined)?.lid]
+              .filter(Boolean)
+              .map((j) => {
+                try {
+                  return jidNormalizedUser(j!);
+                } catch {
+                  return j!;
+                }
+              })
+          );
+          const normPart = ctx.participant
+            ? (() => {
+                try {
+                  return jidNormalizedUser(ctx.participant!);
+                } catch {
+                  return ctx.participant!;
+                }
+              })()
+            : '';
+          const inferredFromMe =
+            cachedStub?.key?.fromMe !== undefined
+              ? Boolean(cachedStub.key.fromMe)
+              : normPart
+              ? selfSet.has(normPart)
+              : Boolean(rawMsg?.key?.fromMe && this.isSelfChatJid(this.sock, chatId));
+
+          const pdoKey = cachedStub?.key?.id
+            ? {
+                remoteJid: cachedStub.key.remoteJid || chatId,
+                fromMe: Boolean(cachedStub.key.fromMe),
+                id: cachedStub.key.id,
+                ...(cachedStub.key.participant ? { participant: cachedStub.key.participant } : {}),
+              }
+            : {
+                remoteJid: chatId,
+                fromMe: inferredFromMe,
+                id: ctx.stanzaId,
+                ...(ctx.participant ? { participant: ctx.participant } : {}),
+              };
+
+          try {
+            await this.sock.requestPlaceholderResend(pdoKey);
+          } catch {
+            // Ignore PDO resend dispatch error
+          }
+
+          for (let attempt = 0; attempt < 9; attempt++) {
+            await new Promise((r) => setTimeout(r, 380));
+            if (this.mediaVault.has(ctx.stanzaId)) {
+              const recoveredRec = this.mediaVault.get(ctx.stanzaId)!;
+              const cap = recoveredRec.caption
+                ? `🔓 *View-Once Unlocked (#${recoveredRec.id})*\n💬 *Caption:* ${recoveredRec.caption}`
+                : `🔓 *View-Once Unlocked (#${recoveredRec.id})*`;
+              const ok = await this.sendMediaRecord(chatId, recoveredRec, cap, rawMsg);
+              if (ok) {
+                this.savedViewOnceCount += 1;
+                return null;
+              }
+            }
+            if (this.rawMessagesById.has(ctx.stanzaId)) {
+              const recoveredRaw = this.rawMessagesById.get(ctx.stanzaId)!;
+              const ok = await this.unwrapViewOnce(recoveredRaw, chatId, '🔓 *View-Once Unlocked*', rawMsg);
+              if (ok) return null;
+            }
+          }
+        }
+
+        // 4) When standalone `.vv` / `.vb` (not quoting a specific View-Once), return latest cached View-Once
         if (!ctx?.stanzaId) {
           let cachedVoRec: SavedMediaRecord | undefined;
           for (const a of aliases) {
@@ -2356,15 +2610,24 @@ export class WhatsAppBotManager {
           }
         }
 
+        const isWebPhoneSession = this.mode === 'phone';
         if (ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId)) {
-          return `🔓 *View-Once Extractor (.vv)*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`).\n• *Fix:* Tap *Disconnect* in *Connect* and re-link once (both QR and Phone pairing now run in Android Companion mode), then have them send a fresh View-Once photo, video, or voice note.`;
+          return `🔓 *View-Once Extractor (.vv)*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.${
+            isWebPhoneSession
+              ? `\n• *Why:* Phone-Code linking runs as a Web browser session (\`Ubuntu/Chrome\`), where WhatsApp strips View-Once keys.\n• *Real Fix:* Tap *Disconnect* in *Connect* and link via *QR Code* (true *Android Companion* mode) — then test an incoming View-Once from another contact.`
+              : `\n• *Fix:* Ensure you are replying to a fresh incoming View-Once before it is opened on your phone.`
+          }`;
         }
 
         if (directQuoted && (quotedMissingMediaPayload || this.lastVvDiagnostic)) {
           const reason = quotedMissingMediaPayload
-            ? 'WhatsApp strips media keys from quoted View-Once previews, and the original arrived before this session was online or was delivered without keys'
+            ? 'WhatsApp stripped media keys from the quoted View-Once preview and PDO resend timed out'
             : this.lastVvDiagnostic;
-          return `🔓 *View-Once Extractor (.vv)*\nCould not unlock that View-Once media (${reason}).\n• If your device was linked previously via Phone Number before this update, tap *Disconnect* and re-link once in *Connect* (Android Companion mode), then ask the sender for a fresh View-Once — Auto Anti-VV will unlock & save it automatically.`;
+          return `🔓 *View-Once Extractor (.vv)*\nCould not unlock that View-Once media (${reason}).${
+            isWebPhoneSession
+              ? `\n• *Fix:* Tap *Disconnect* in *Connect* and scan *QR Code* once (Android Companion mode receives View-Once keys directly, unlike Phone-Code web mode).`
+              : `\n• Have the sender send a fresh View-Once photo, video, or voice note — Auto Anti-VV will unlock & save it automatically.`
+          }`;
         }
       }
 
@@ -2891,17 +3154,24 @@ GAMES=${GAMES_CATALOG.length}`;
         if (meta && !NON_BOARD_GAME_CMDS.has(cmd)) {
           const isActiveNow = hasActiveChatGame(chatId);
           const isValidStop = (cmd === 'stop' || cmd === 'quit') && hadGameBeforeCmd && !isActiveNow;
-          const isValidLobbyAction =
-            (cmd === 'enter' || cmd === 'join' || cmd === 'go' || cmd === 'begin' || cmd === 'move') &&
-            hadGameBeforeCmd;
-          const isValidStart =
-            isActiveNow &&
-            !gameReply.startsWith('Usage:') &&
-            !gameReply.includes('not found.') &&
-            !gameReply.startsWith('Specify a game') &&
-            !gameReply.startsWith('🎮 *Start Any') &&
-            !gameReply.startsWith('👥 *Unlimited Multiplayer Mode');
-          if (isValidStop || isValidLobbyAction || isValidStart) {
+          const isValidGameAction =
+            (hadGameBeforeCmd &&
+              (cmd === 'enter' ||
+                cmd === 'join' ||
+                cmd === 'go' ||
+                cmd === 'begin' ||
+                cmd === 'move' ||
+                cmd === 'wcg' ||
+                cmd === 'guess' ||
+                cmd === 'board' ||
+                cmd === 'showboard')) ||
+            (isActiveNow &&
+              !gameReply.startsWith('Usage:') &&
+              !gameReply.includes('not found.') &&
+              !gameReply.startsWith('Specify a game') &&
+              !gameReply.startsWith('🎮 *Start Any') &&
+              !gameReply.startsWith('👥 *Unlimited Multiplayer Mode'));
+          if (isValidStop || isValidGameAction) {
             meta.isGameTurn = true;
           }
         }
@@ -2909,18 +3179,7 @@ GAMES=${GAMES_CATALOG.length}`;
       }
     }
 
-    if (
-      (cmd in AI_ROLE_MAP ||
-        cmd === 'weather' ||
-        cmd === 'wt' ||
-        cmd === 'wiki' ||
-        cmd === 'define' ||
-        cmd === 'news' ||
-        cmd === 'headlines' ||
-        cmd === 'tts' ||
-        cmd === 'say') &&
-      !this.isPluginOn('gemini')
-    ) {
+    if ((cmd in AI_ROLE_MAP || cmd === 'tts' || cmd === 'say') && !this.isPluginOn('gemini')) {
       return 'Gemini plugin is currently disabled.';
     }
 
@@ -3002,6 +3261,20 @@ GAMES=${GAMES_CATALOG.length}`;
     }
 
     if (!resolvedTypo) {
+      const smartCompound = resolveSmartRandomCommand(cmd, args, hasActiveChatGame(chatId));
+      if (smartCompound && smartCompound.cmd !== cmd) {
+        return this.processIncomingText(
+          chatId,
+          `${p}${smartCompound.cmd}${smartCompound.args ? ` ${smartCompound.args}` : ''}`,
+          senderName,
+          senderId,
+          forceAiFallback,
+          rawMsg,
+          true,
+          meta
+        );
+      }
+
       const closest = findClosestCommand(cmd);
       if (closest && closest !== cmd) {
         return this.processIncomingText(
@@ -3011,12 +3284,34 @@ GAMES=${GAMES_CATALOG.length}`;
           senderId,
           forceAiFallback,
           rawMsg,
-          true
+          true,
+          meta
         );
       }
     }
 
-    // Universal Random Command Execution: any command works dynamically!
+    // Universal Random Command Execution: offer optional details on open-ended empty commands, or fulfill immediately!
+    if (
+      !resolvedTypo &&
+      !args &&
+      /^(find|search|buy|shop|plan|book|write|make|build|compare|design|check|suggest|recommend)/i.test(cmd)
+    ) {
+      const readableTopic = cmd
+        .replace(/([a-z])([A-Z])/g, '$1 $2')
+        .replace(/^(find|search|buy|shop|plan|book|write|make|build|compare|design|check|suggest|recommend)/i, '$1 ')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      this.pendingDetailByChat.set(chatId, {
+        cmd: /^(find|search|buy|shop|compare|check|suggest|recommend)/i.test(cmd) ? 'search' : cmd,
+        baseArgs: readableTopic,
+        defaultArgs: readableTopic,
+        question: `🌐 *Understood:* _"${readableTopic}"_\nWant to share any extra details *(optional)* — like location, budget, style, or links?\n_Reply with details, or send *skip* to run immediately._`,
+        expiresAt: Date.now() + 5 * 60_000,
+      });
+      return this.pendingDetailByChat.get(chatId)!.question;
+    }
+
     return this.executeDynamicCommand(cmd, args, senderName, p);
   }
 

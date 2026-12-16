@@ -8,6 +8,14 @@ import {
 import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
 import { askGemini } from './geminiService.ts';
 import { smartOfflineAnswer } from './smartOfflineBrain.ts';
+import {
+  browseWebPage,
+  browserSearch,
+  fetchLiveDictionary,
+  fetchLiveNews,
+  fetchLiveWeather,
+  fetchLiveWiki,
+} from './webBrowserService.ts';
 
 interface ChatMemoryStore {
   budgets: Array<{ amount: number; note: string }>;
@@ -314,8 +322,30 @@ Type \`${prefix}menu\` for all categories or \`${prefix}list\` for modules.`;
     const body = slice.map((item) => `${item.id}. \`${prefix}${item.cmd}\` (${item.category})`).join('\n');
     return `📚 *WASBOT.io Directory (${start + 1}-${start + slice.length} of ${ALL_CAPABILITIES.length})*\n\n${body}\n\nNext: \`${prefix}all ${page + 1}\``;
   }
-  if (c === 'find' || c === 'f' || c === 'search') {
+  if (c === 'find' || c === 'f' || c === 'findcmd') {
     return searchCapabilities(prefix, trimmed);
+  }
+  if (c === 'browse' || c === 'web' || c === 'website' || c === 'url' || (c === 'open' && trimmed && !/^(group|chat)$/i.test(trimmed))) {
+    if (!trimmed) return `Usage: \`${prefix}browse https://example.com\``;
+    return browseWebPage(trimmed);
+  }
+  if (c === 'search' || c === 'google' || c === 'ddg' || c === 'lookup' || c === 'internet') {
+    if (!trimmed) return `Usage: \`${prefix}search <query or website>\``;
+    return browserSearch(trimmed);
+  }
+  if (c === 'weather' || c === 'wt') {
+    return fetchLiveWeather(trimmed || 'Lagos');
+  }
+  if (c === 'wiki') {
+    if (!trimmed) return `Usage: \`${prefix}wiki <topic>\``;
+    return fetchLiveWiki(trimmed);
+  }
+  if (c === 'news' || c === 'headlines') {
+    return fetchLiveNews(trimmed);
+  }
+  if (c === 'define') {
+    if (!trimmed) return `Usage: \`${prefix}define <word>\``;
+    return fetchLiveDictionary(trimmed);
   }
 
   // Group Admin & Levanter Toggles
@@ -696,15 +726,9 @@ Type \`${prefix}menu\` for all categories or \`${prefix}list\` for modules.`;
   }
 
   // Gemini AI Specialists & Utilities powered by Gemini
-  if (c in AI_ROLE_MAP || c === 'weather' || c === 'wt' || c === 'wiki' || c === 'define' || c === 'news' || c === 'headlines' || c === 'tts' || c === 'say') {
+  if (c in AI_ROLE_MAP || c === 'tts' || c === 'say') {
     const rolePrefix =
-      c === 'weather' || c === 'wt'
-        ? 'Provide a helpful seasonal & climate overview (note you do not have live sensor feed) for:'
-        : c === 'wiki' || c === 'define'
-        ? 'Give a concise 3-sentence encyclopedia summary for:'
-        : c === 'news' || c === 'headlines'
-        ? 'Give a clear background briefing on the topic:'
-        : c === 'tts' || c === 'say'
+      c === 'tts' || c === 'say'
         ? 'Convert into clean spoken-word script:'
         : AI_ROLE_MAP[c];
 
