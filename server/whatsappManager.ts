@@ -250,13 +250,73 @@ export class WhatsAppBotManager {
   private lastViewOnceGlobal: WAMessage | null = null;
   private lastViewOnceRecordByChat = new Map<string, SavedMediaRecord>();
   private lastViewOnceRecordGlobal: SavedMediaRecord | null = null;
-  private lastGameMsgKeyByChat = new Map<string, WAMessage['key']>();
-  private sentKeysByChat = new Map<string, NonNullable<WAMessage['key']>[]>();
+  private lastGameMsgKeyByChat = new Map<string, { key: NonNullable<WAMessage['key']>; timestamp: number }>();
+  private sentKeysByChat = new Map<string, Array<{ key: NonNullable<WAMessage['key']>; timestamp: number }>>();
+
+  private extractMsgTimestamp(msg?: WAMessage | null): number {
+    const rawTs = msg?.messageTimestamp;
+    if (typeof rawTs === 'number' && Number.isFinite(rawTs) && rawTs > 0) return rawTs;
+    if (rawTs && typeof (rawTs as { toNumber?: () => number }).toNumber === 'function') {
+      const n = (rawTs as { toNumber: () => number }).toNumber();
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    const n = Number(rawTs || 0);
+    return Number.isFinite(n) && n > 0 ? n : Math.floor(Date.now() / 1000);
+  }
+
+  private isSelfChatJid(activeSock: WASocket, chatId: string): boolean {
+    const selfSet = new Set<string>();
+    const pushSelf = (jid?: string | null) => {
+      if (!jid) return;
+      selfSet.add(jid);
+      try {
+        selfSet.add(jidNormalizedUser(jid));
+      } catch {
+        // Ignore
+      }
+    };
+    pushSelf(this.getSelfJid());
+    pushSelf(activeSock.user?.id);
+    pushSelf((activeSock.user as { lid?: string } | undefined)?.lid);
+    return this.getChatAliases(chatId).some((a) => selfSet.has(a));
+  }
+
+  private async deleteMessageCleanly(
+    activeSock: WASocket,
+    chatId: string,
+    entry: { key: NonNullable<WAMessage['key']>; timestamp: number }
+  ): Promise<void> {
+    if (!entry.key?.id) return;
+    const isSelf = this.isSelfChatJid(activeSock, chatId);
+    if (!isSelf) {
+      await activeSock.sendMessage(chatId, { delete: entry.key }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    const cleanKey: WAMessage['key'] = {
+      remoteJid: entry.key.remoteJid || chatId,
+      id: entry.key.id,
+      fromMe: entry.key.fromMe ?? true,
+      ...(entry.key.participant ? { participant: jidNormalizedUser(entry.key.participant) } : {}),
+    };
+    await activeSock
+      .chatModify(
+        {
+          deleteForMe: {
+            deleteMedia: true,
+            key: cleanKey,
+            timestamp: entry.timestamp || Math.floor(Date.now() / 1000),
+          },
+        },
+        chatId
+      )
+      .catch(() => {});
+  }
 
   private trackSentMessage(
     id?: string | null,
     key?: WAMessage['key'] | null,
-    chatId?: string | null
+    chatId?: string | null,
+    sentMsg?: WAMessage | null
   ): void {
     if (!id) return;
     this.sentMessageIds.add(id);
@@ -267,7 +327,7 @@ export class WhatsAppBotManager {
     const targetChat = chatId || key?.remoteJid;
     if (key?.id && targetChat && !targetChat.startsWith('web-room-') && targetChat !== 'console-tester') {
       const list = this.sentKeysByChat.get(targetChat) || [];
-      list.push(key);
+      list.push({ key, timestamp: this.extractMsgTimestamp(sentMsg) });
       if (list.length > 25) list.shift();
       this.sentKeysByChat.set(targetChat, list);
       if (this.sentKeysByChat.size > 50) {
@@ -298,17 +358,20 @@ export class WhatsAppBotManager {
       this.pushLog('out', 'WASBOT.io', message);
       if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('web-room-') && chatId !== 'console-tester') {
         const activeSock = this.sock;
-        const prevKey = this.lastGameMsgKeyByChat.get(chatId);
+        const prevEntry = this.lastGameMsgKeyByChat.get(chatId);
         const stillPlaying = hasActiveChatGame(chatId);
         void activeSock
           .sendMessage(chatId, { text: message })
           .then(async (sent) => {
-            this.trackSentMessage(sent?.key?.id, sent?.key, chatId);
-            if (prevKey?.id && prevKey.id !== sent?.key?.id) {
-              await activeSock.sendMessage(chatId, { delete: prevKey }).catch(() => {});
+            this.trackSentMessage(sent?.key?.id, sent?.key, chatId, sent);
+            if (prevEntry?.key?.id && prevEntry.key.id !== sent?.key?.id) {
+              await this.deleteMessageCleanly(activeSock, chatId, prevEntry);
             }
             if (stillPlaying && sent?.key?.id) {
-              this.lastGameMsgKeyByChat.set(chatId, sent.key);
+              this.lastGameMsgKeyByChat.set(chatId, {
+                key: sent.key,
+                timestamp: this.extractMsgTimestamp(sent),
+              });
             } else if (!stillPlaying) {
               this.lastGameMsgKeyByChat.delete(chatId);
             }
@@ -405,9 +468,9 @@ export class WhatsAppBotManager {
   }
 
   public async connectWithPhone(rawPhone: string): Promise<WhatsAppPublicState> {
-    const digits = rawPhone.replace(/\D/g, '');
+    const digits = rawPhone.replace(/\D/g, '').replace(/^00+/, '');
     if (digits.length < 7 || digits.length > 15) {
-      throw new Error('Enter a valid international phone number with country code (7-15 digits, e.g. 15551234567).');
+      throw new Error('Enter a valid international phone number with country code (7-15 digits, e.g. 2349049406677).');
     }
     return this.startSocket('phone', digits);
   }
@@ -1195,7 +1258,7 @@ export class WhatsAppBotManager {
         auth: state,
         logger,
         printQRInTerminal: false,
-        browser: Browsers.android('Chrome'),
+        browser: mode === 'phone' ? Browsers.ubuntu('Chrome') : Browsers.android('Chrome'),
         syncFullHistory: false,
         markOnlineOnConnect: true,
         getMessage: async (key) => {
@@ -1212,25 +1275,32 @@ export class WhatsAppBotManager {
       sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
 
-        if (mode === 'qr' && qr) {
+        if (qr) {
           try {
             this.qrDataUrl = await QRCode.toDataURL(qr, {
               width: 280,
               margin: 2,
               color: { dark: '#0F172A', light: '#FFFFFF' },
             });
-            this.connectionState = 'qr';
-            this.lastError = null;
-            this.pushLog('system', 'WhatsApp', 'Fresh QR code ready to scan.');
+            if (mode === 'qr') {
+              this.connectionState = 'qr';
+              this.lastError = null;
+              this.pushLog('system', 'WhatsApp', 'Fresh QR code ready to scan.');
+            }
           } catch (err) {
-            this.lastError = err instanceof Error ? err.message : 'Failed to render QR code.';
-            this.connectionState = 'error';
-            this.emitState();
+            if (mode === 'qr') {
+              this.lastError = err instanceof Error ? err.message : 'Failed to render QR code.';
+              this.connectionState = 'error';
+              this.emitState();
+            }
           }
         }
 
         if (mode === 'phone' && phoneDigits && qr && !pairingRequested && !sock.authState.creds.registered) {
           pairingRequested = true;
+          // Allow socket handshake to settle briefly before companion_hello RPC
+          await new Promise((r) => setTimeout(r, 1500));
+          if (this.sock !== sock || sock.authState.creds.registered) return;
           try {
             const code = await sock.requestPairingCode(phoneDigits);
             const formatted = code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
@@ -1241,7 +1311,7 @@ export class WhatsAppBotManager {
           } catch (err) {
             const rawErr = err instanceof Error ? err.message : 'Unable to request pairing code.';
             this.lastError = rawErr.includes('rate-overlimit')
-              ? 'WhatsApp rate-limited pairing code requests for this number or server IP. Verify your real phone number with country code, wait a moment, or use QR Code pairing.'
+              ? 'WhatsApp rate-limited pairing code requests for this number or Render server IP. Tap "Switch to QR Code" below (already generated) or wait a couple minutes and retry.'
               : rawErr;
             this.connectionState = 'error';
             this.pushLog('system', 'WhatsApp', this.lastError);
@@ -1494,7 +1564,7 @@ export class WhatsAppBotManager {
           if (reply) {
             const hasGameAfter = hasActiveChatGame(remoteJid);
             const isGameTurnReply = hadGameBefore || hasGameAfter;
-            const prevGameKey = isGameTurnReply ? this.lastGameMsgKeyByChat.get(remoteJid) : undefined;
+            const prevGameEntry = isGameTurnReply ? this.lastGameMsgKeyByChat.get(remoteJid) : undefined;
             let sentMsg: WAMessage | undefined;
 
             try {
@@ -1503,22 +1573,25 @@ export class WhatsAppBotManager {
                 { text: reply },
                 isGameTurnReply && hadGameBefore ? undefined : { quoted: msg }
               );
-              this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid);
+              this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
             } catch {
               sentMsg =
                 (await sock.sendMessage(remoteJid, { text: reply }).catch((err) => {
                   this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
                   return undefined;
                 })) || undefined;
-              this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid);
+              this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
             }
 
             if (isGameTurnReply) {
-              if (prevGameKey?.id && prevGameKey.id !== sentMsg?.key?.id) {
-                await sock.sendMessage(remoteJid, { delete: prevGameKey }).catch(() => {});
+              if (prevGameEntry?.key?.id && prevGameEntry.key.id !== sentMsg?.key?.id) {
+                await this.deleteMessageCleanly(sock, remoteJid, prevGameEntry);
               }
               if (hasGameAfter && sentMsg?.key?.id) {
-                this.lastGameMsgKeyByChat.set(remoteJid, sentMsg.key);
+                this.lastGameMsgKeyByChat.set(remoteJid, {
+                  key: sentMsg.key,
+                  timestamp: this.extractMsgTimestamp(sentMsg),
+                });
               } else if (!hasGameAfter) {
                 this.lastGameMsgKeyByChat.delete(remoteJid);
               }
@@ -1679,8 +1752,23 @@ export class WhatsAppBotManager {
     }
 
     const spaceIdx = withoutPrefix.search(/\s/);
-    const cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
-    const args = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
+    let cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
+    let args = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
+
+    // Support spaced/natural prefixed game-timer commands like ".set game timer", ".set timerto30s", ".off game timer", ".on game timer"
+    if ((cmd === 'set' || cmd === 'off' || cmd === 'on' || cmd === 'game') && /^(?:game\s*)?timer/i.test(args)) {
+      const rest = args.replace(/^(?:game\s*)?timer\s*(?:to\s*)?/i, '').trim();
+      if (cmd === 'off' || /^off$/i.test(rest)) {
+        cmd = 'offgametimer';
+        args = '';
+      } else if (cmd === 'on' || /^on$/i.test(rest)) {
+        cmd = 'ongametimer';
+        args = '';
+      } else {
+        cmd = 'setgametimer';
+        args = rest;
+      }
+    }
 
     if (cmd === 'offline' || cmd === 'offlinemode') {
       const low = args.toLowerCase();
@@ -1729,12 +1817,10 @@ export class WhatsAppBotManager {
           }
         }
 
-        // Delete any tracked bot-sent messages in this chat as well so no leftover bot clutter remains
-        const trackedKeys = this.sentKeysByChat.get(chatId) || [];
-        for (const k of trackedKeys) {
-          if (k?.id) {
-            await this.sock.sendMessage(chatId, { delete: k }).catch(() => {});
-          }
+        // Cleanly delete any tracked bot-sent messages and remove delete previews
+        const trackedEntries = this.sentKeysByChat.get(chatId) || [];
+        for (const entry of trackedEntries) {
+          await this.deleteMessageCleanly(this.sock, chatId, entry);
         }
         this.sentKeysByChat.delete(chatId);
 

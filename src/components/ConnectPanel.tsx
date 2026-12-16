@@ -157,8 +157,33 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
           </div>
 
           {(errorMsg || whatsapp.lastError) && (
-            <div className="p-3.5 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
-              {errorMsg || whatsapp.lastError}
+            <div className="p-3.5 rounded-xl border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300 flex flex-col gap-2.5">
+              <span>{errorMsg || whatsapp.lastError}</span>
+              {method === 'phone' && (
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setMethod('qr');
+                      if (!whatsapp.qrDataUrl) void handleStartQR();
+                    }}
+                    className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                  >
+                    Switch to QR Code
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setMethod('session');
+                    }}
+                    className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 hover:border-emerald-500 text-slate-800 dark:text-slate-200 font-semibold cursor-pointer"
+                  >
+                    Use Session ID
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
