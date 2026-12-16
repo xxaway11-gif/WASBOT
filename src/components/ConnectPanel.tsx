@@ -287,7 +287,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
               )}
 
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                On your phone: Linked Devices -&gt; Link a Device -&gt; Tap &ldquo;Link with phone number instead&rdquo; at the bottom.
+                On your phone: Linked Devices -&gt; Link a Device -&gt; Tap &ldquo;Link with phone number instead&rdquo; at the bottom. Note: QR Code links as an Android Companion with full View-Once (<code className="font-mono">.vv</code>) key delivery, while phone-code links as a Web session.
               </p>
             </form>
           ) : (

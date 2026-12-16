@@ -1,5 +1,7 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
+import cookieParser from 'cookie-parser';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -27,17 +29,44 @@ import {
 import {
   loginUser,
   registerUser,
+  upsertMetaUser,
   verifyBearerToken,
   revokeBearerToken,
   listCustomCommands,
 } from './server/userStore.ts';
+import {
+  STATE_COOKIE_NAME,
+  SESSION_COOKIE_NAME,
+  getRedirectUri,
+  isAllowedRequestOrigin,
+  createOAuthState,
+  consumeOAuthStateWithMeta,
+  saveOAuthSession,
+  getOAuthSession,
+  deleteOAuthSession,
+  renderOAuthCallbackHtml,
+} from './server/oauthHelpers.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const IS_PROD = process.env.NODE_ENV === 'production';
+const BASE_COOKIE_OPTIONS = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/',
+};
+const STATE_COOKIE_BASE = {
+  httpOnly: true,
+  secure: true,
+  sameSite: 'none' as const,
+  path: '/auth/callback',
+};
+const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 async function bootstrap() {
   const app = express();
-  app.set('trust proxy', true);
+  app.set('trust proxy', 1);
+  app.use(cookieParser());
   app.use(express.json({ limit: '6mb' }));
 
   const server = http.createServer(app);
@@ -119,16 +148,220 @@ async function bootstrap() {
   });
 
   const requireAuth = (req: express.Request, res: express.Response) => {
-    const user = verifyBearerToken(req.headers.authorization);
-    if (!user) {
-      res.status(401).json({
-        ok: false,
-        error: 'Authentication required. Please log in with your username.',
-      });
-      return null;
+    const bearerUser = verifyBearerToken(req.headers.authorization);
+    if (bearerUser) {
+      return bearerUser;
     }
-    return user;
+
+    const sessionId =
+      typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string'
+        ? req.cookies[SESSION_COOKIE_NAME]
+        : undefined;
+    const oauthSession = getOAuthSession(sessionId);
+    if (oauthSession) {
+      const isMutation = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+      if (isMutation && !isAllowedRequestOrigin(req.headers.origin)) {
+        res.status(403).json({
+          ok: false,
+          error: 'Forbidden request origin.',
+        });
+        return null;
+      }
+      return oauthSession.user;
+    }
+
+    res.status(401).json({
+      ok: false,
+      error: 'Authentication required. Please log in with your username or Meta.',
+    });
+    return null;
   };
+
+  // Meta OAuth 2.0 Routes
+  app.get('/api/auth/status', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const configured = Boolean(
+      process.env['META_CLIENT_ID']?.trim() && process.env['META_CLIENT_SECRET']?.trim()
+    );
+    const redirectUri = getRedirectUri('/auth/callback', req);
+    const bearerUser = verifyBearerToken(req.headers.authorization);
+    if (bearerUser) {
+      res.json({ ok: true, connected: true, configured, user: bearerUser, redirectUri });
+      return;
+    }
+    const sessionId =
+      typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string'
+        ? req.cookies[SESSION_COOKIE_NAME]
+        : undefined;
+    const oauthSession = getOAuthSession(sessionId);
+    res.json({
+      ok: true,
+      connected: Boolean(oauthSession),
+      configured,
+      user: oauthSession ? oauthSession.user : null,
+      redirectUri,
+    });
+  });
+
+  app.get('/api/auth/url', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const clientId = process.env['META_CLIENT_ID']?.trim();
+    const clientSecret = process.env['META_CLIENT_SECRET']?.trim();
+    const redirectUri = getRedirectUri('/auth/callback', req);
+    if (!clientId || !clientSecret) {
+      res.status(500).json({
+        ok: false,
+        error:
+          'Meta login is not configured yet. Add META_CLIENT_ID and META_CLIENT_SECRET in Settings > Secrets.',
+        redirectUri,
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState(redirectUri);
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...STATE_COOKIE_BASE,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'code',
+      scope: 'public_profile,email',
+      state,
+    });
+    res.json({
+      ok: true,
+      url: `https://www.facebook.com/v21.0/dialog/oauth?${params.toString()}`,
+    });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+    const oauthErrorDesc =
+      typeof req.query.error_description === 'string' ? req.query.error_description : '';
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const cookieNonce =
+      typeof req.cookies?.[STATE_COOKIE_NAME] === 'string'
+        ? req.cookies[STATE_COOKIE_NAME]
+        : undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+    if (oauthError) {
+      res
+        .status(400)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(renderOAuthCallbackHtml(false, oauthErrorDesc || oauthError));
+      return;
+    }
+
+    const stateCheck = consumeOAuthStateWithMeta(state, cookieNonce);
+    if (!stateCheck.valid || !code) {
+      res
+        .status(400)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(renderOAuthCallbackHtml(false, 'Invalid or expired OAuth state parameter.'));
+      return;
+    }
+
+    const clientId = process.env['META_CLIENT_ID']?.trim();
+    const clientSecret = process.env['META_CLIENT_SECRET']?.trim();
+    if (!clientId || !clientSecret) {
+      res
+        .status(500)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(renderOAuthCallbackHtml(false, 'Meta OAuth server credentials are missing.'));
+      return;
+    }
+
+    try {
+      const tokenRes = await fetch('https://graph.facebook.com/v21.0/oauth/access_token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          redirect_uri: stateCheck.redirectUri || getRedirectUri('/auth/callback', req),
+          code,
+        }).toString(),
+      });
+      const tokenJson = (await tokenRes.json().catch(() => ({}))) as {
+        access_token?: string;
+        error?: { message?: string };
+      };
+
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        res
+          .status(400)
+          .setHeader('Content-Type', 'text/html; charset=utf-8')
+          .send(
+            renderOAuthCallbackHtml(
+              false,
+              tokenJson.error?.message || 'Failed to exchange Meta authorization code.'
+            )
+          );
+        return;
+      }
+
+      const profileRes = await fetch(
+        'https://graph.facebook.com/v21.0/me?fields=id,name,email,picture.type(large)',
+        {
+          headers: {
+            Authorization: `Bearer ${tokenJson.access_token}`,
+          },
+        }
+      );
+      const profileJson = (await profileRes.json().catch(() => ({}))) as {
+        id?: string;
+        name?: string;
+        email?: string;
+        picture?: { data?: { url?: string } };
+        error?: { message?: string };
+      };
+
+      if (!profileRes.ok || !profileJson.id) {
+        res
+          .status(400)
+          .setHeader('Content-Type', 'text/html; charset=utf-8')
+          .send(
+            renderOAuthCallbackHtml(
+              false,
+              profileJson.error?.message || 'Unable to load Meta user profile.'
+            )
+          );
+        return;
+      }
+
+      const { user } = upsertMetaUser({
+        metaId: profileJson.id,
+        name: profileJson.name || 'Meta User',
+        email: profileJson.email,
+        avatarUrl: profileJson.picture?.data?.url,
+      });
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveOAuthSession(sessionId, tokenJson.access_token, user);
+
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...BASE_COOKIE_OPTIONS,
+        maxAge: SESSION_MAX_AGE_MS,
+      });
+
+      res
+        .status(200)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Meta authentication error';
+      res
+        .status(500)
+        .setHeader('Content-Type', 'text/html; charset=utf-8')
+        .send(renderOAuthCallbackHtml(false, message));
+    }
+  });
 
   // Username Auth Routes (Login & Create User)
   app.post('/api/auth/register', (req, res) => {
@@ -169,6 +402,18 @@ async function bootstrap() {
   });
 
   app.post('/api/auth/logout', (req, res) => {
+    const sessionId =
+      typeof req.cookies?.[SESSION_COOKIE_NAME] === 'string'
+        ? req.cookies[SESSION_COOKIE_NAME]
+        : undefined;
+    if (sessionId) {
+      if (!isAllowedRequestOrigin(req.headers.origin)) {
+        res.status(403).json({ ok: false, error: 'Forbidden request origin.' });
+        return;
+      }
+      deleteOAuthSession(sessionId);
+      res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+    }
     revokeBearerToken(req.headers.authorization);
     res.json({ ok: true });
   });

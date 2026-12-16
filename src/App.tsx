@@ -100,6 +100,24 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status', { credentials: 'include' })
+      .then((res) => res.json())
+      .then((data: { connected?: boolean; user?: UserAccount | null }) => {
+        if (!active) return;
+        if (data.connected && data.user) {
+          setCurrentUser(data.user);
+        }
+      })
+      .catch(() => {
+        // Ignore startup session check errors
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     void fetchStatus();
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws`;
@@ -239,19 +257,21 @@ export default function App() {
     setKeepAlive(data.status);
   };
 
-  const handleAuthenticated = (user: UserAccount, token: string) => {
-    setCurrentUser(user);
-    setAuthToken(token);
-    void fetchStatus();
-  };
+  const handleAuthenticated = useCallback(
+    (user: UserAccount, token: string | null) => {
+      setCurrentUser(user);
+      setAuthToken(token);
+      void fetchStatus();
+    },
+    [fetchStatus]
+  );
 
   const handleLogout = async () => {
-    if (authToken) {
-      await fetch('/api/auth/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
-      }).catch(() => {});
-    }
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+    }).catch(() => {});
     setAuthToken(null);
     setCurrentUser(null);
     setActiveTab('overview');
@@ -265,6 +285,7 @@ export default function App() {
   }) => {
     const res = await fetch('/api/commands/custom', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -290,6 +311,7 @@ export default function App() {
   const handleDeleteCustomCommand = async (trigger: string) => {
     const res = await fetch(`/api/commands/custom/${encodeURIComponent(trigger)}`, {
       method: 'DELETE',
+      credentials: 'include',
       headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
     });
     const data = (await res.json()) as {
@@ -316,7 +338,7 @@ export default function App() {
     { id: 'keepalive', label: 'Keep-Alive', icon: <Activity className="w-4 h-4" /> },
   ];
 
-  if (!currentUser || !authToken) {
+  if (!currentUser) {
     return (
       <HeroAuthPage
         darkMode={darkMode}
@@ -417,8 +439,15 @@ export default function App() {
                 <span className="text-slate-500">User</span>
                 <span className="font-semibold text-emerald-600 dark:text-emerald-400 truncate">
                   {currentUser.displayName}
+                  {currentUser.authProvider === 'meta' ? ' · Meta' : ''}
                 </span>
               </div>
+              {currentUser.email && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Email</span>
+                  <span className="font-medium truncate">{currentUser.email}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-500">Session</span>
                 <span className="font-medium capitalize">{whatsapp.connectionState.replace('_', ' ')}</span>

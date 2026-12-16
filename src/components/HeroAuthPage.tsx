@@ -1,12 +1,13 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { UserAccount } from '../types/wasbot';
 import { GAMES_CATALOG } from '../../shared/gamesCatalog';
-import { ArrowRight, Moon, Sun, UserCheck, UserPlus } from 'lucide-react';
+import { isTrustedOAuthOrigin } from '../lib/oauthOrigin';
+import { ArrowRight, Moon, ShieldCheck, Sun, UserCheck, UserPlus } from 'lucide-react';
 
 interface HeroAuthPageProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onAuthenticated: (user: UserAccount, token: string) => void;
+  onAuthenticated: (user: UserAccount, token: string | null) => void;
 }
 
 export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
@@ -17,10 +18,88 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [busy, setBusy] = useState(false);
+  const [metaBusy, setMetaBusy] = useState(false);
+  const [metaConfigured, setMetaConfigured] = useState<boolean>(true);
+  const [metaRedirectUri, setMetaRedirectUri] = useState<string>('');
+  const [showMetaSetupHint, setShowMetaSetupHint] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [suggestCreate, setSuggestCreate] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/status', { credentials: 'include' })
+      .then((res) => res.json())
+      .then((data: { connected?: boolean; configured?: boolean; user?: UserAccount | null; redirectUri?: string }) => {
+        if (!active) return;
+        if (typeof data.configured === 'boolean') setMetaConfigured(data.configured);
+        if (data.redirectUri) setMetaRedirectUri(data.redirectUri);
+        if (data.connected && data.user) {
+          onAuthenticated(data.user, null);
+        }
+      })
+      .catch(() => {
+        // Ignore startup check failures
+      });
+    return () => {
+      active = false;
+    };
+  }, [onAuthenticated]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (popupRef.current && event.source !== popupRef.current) return;
+      const payload = event.data as { type?: string; error?: string } | null;
+      if (!payload || typeof payload !== 'object') return;
+
+      if (payload.type === 'OAUTH_AUTH_SUCCESS') {
+        if (pollTimerRef.current !== null) {
+          window.clearInterval(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+        popupRef.current = null;
+        fetch('/api/auth/status', { credentials: 'include' })
+          .then((res) => res.json())
+          .then((data: { connected?: boolean; user?: UserAccount | null }) => {
+            if (data.connected && data.user) {
+              onAuthenticated(data.user, null);
+            } else {
+              setErrorMsg('Meta sign-in completed, but session could not be verified.');
+            }
+          })
+          .catch(() => {
+            setErrorMsg('Unable to verify Meta sign-in session.');
+          })
+          .finally(() => {
+            setMetaBusy(false);
+          });
+      } else if (payload.type === 'OAUTH_AUTH_ERROR') {
+        if (pollTimerRef.current !== null) {
+          window.clearInterval(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
+        popupRef.current = null;
+        setMetaBusy(false);
+        setErrorMsg(payload.error || 'Meta sign-in was cancelled or failed.');
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [onAuthenticated]);
 
   const focusInput = (mode?: 'login' | 'register') => {
     if (mode) {
@@ -30,6 +109,68 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
     }
     inputRef.current?.focus();
     inputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const handleMetaAuth = async () => {
+    setErrorMsg(null);
+    setSuggestCreate(false);
+    setShowMetaSetupHint(false);
+    setMetaBusy(true);
+
+    const popup = window.open('', 'meta_oauth_popup', 'width=600,height=700');
+    popupRef.current = popup;
+
+    try {
+      const res = await fetch('/api/auth/url', { credentials: 'include' });
+      const data = (await res.json()) as { ok?: boolean; url?: string; error?: string; redirectUri?: string };
+      if (!res.ok || !data.ok || !data.url) {
+        popup?.close();
+        popupRef.current = null;
+        if (data.redirectUri) setMetaRedirectUri(data.redirectUri);
+        setMetaConfigured(false);
+        setShowMetaSetupHint(true);
+        setErrorMsg(data.error || 'Meta sign-in is not configured yet.');
+        setMetaBusy(false);
+        return;
+      }
+
+      if (!popup || popup.closed) {
+        setMetaBusy(false);
+        setErrorMsg('Popup was blocked by your browser. Allow popups for WASBOT.io and try again.');
+        return;
+      }
+
+      popup.location.href = data.url;
+
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+      }
+      pollTimerRef.current = window.setInterval(() => {
+        if (!popupRef.current || popupRef.current.closed) {
+          if (pollTimerRef.current !== null) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          popupRef.current = null;
+          fetch('/api/auth/status', { credentials: 'include' })
+            .then((r) => r.json())
+            .then((statusData: { connected?: boolean; user?: UserAccount | null }) => {
+              if (statusData.connected && statusData.user) {
+                onAuthenticated(statusData.user, null);
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              setMetaBusy(false);
+            });
+        }
+      }, 500);
+    } catch {
+      popup?.close();
+      popupRef.current = null;
+      setMetaBusy(false);
+      setErrorMsg('Unable to start Meta sign-in. Please try again.');
+    }
   };
 
   const submitAuth = async (targetMode: 'login' | 'register') => {
@@ -97,6 +238,8 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
     },
   ];
 
+  const displayRedirectUri = metaRedirectUri || `${window.location.origin}/auth/callback`;
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Strict 3-Zone Top Bar */}
@@ -140,11 +283,11 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
         </div>
       </header>
 
-      {/* Hero Section with Inline Username Auth Gate */}
+      {/* Hero Section with Inline Username & Meta Auth Gate */}
       <main id="top" className="flex-1">
         <section className="max-w-[1280px] mx-auto px-6 py-12 lg:py-16">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-            {/* Left Column: Copy + Username Auth Form */}
+            {/* Left Column: Copy + Username / Meta Auth Form */}
             <div className="lg:col-span-6 flex flex-col justify-between gap-8">
               <div className="flex flex-col gap-4">
                 <span className="text-xs font-medium tracking-wide uppercase text-emerald-600 dark:text-emerald-400">
@@ -154,11 +297,11 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
                   Control WhatsApp bots, 3D games, and custom commands from one hub.
                 </h1>
                 <p className="text-base text-slate-600 dark:text-slate-300 max-w-xl leading-relaxed">
-                  Enter your username to access the control console, pair your WhatsApp device, add custom bot triggers, and host unlimited multiplayer lobbies.
+                  Sign in with Meta or enter your username to access the control console, pair your WhatsApp device, add custom bot triggers, and host unlimited multiplayer lobbies.
                 </p>
               </div>
 
-              {/* Username Login / Create User Panel */}
+              {/* Username & Meta Login / Create User Panel */}
               <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm">
                 <div className="flex items-center justify-between gap-3 mb-5">
                   <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
@@ -231,7 +374,7 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
                   />
                   <button
                     type="submit"
-                    disabled={busy}
+                    disabled={busy || metaBusy}
                     className="px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <span>
@@ -244,6 +387,51 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </form>
+
+                {/* Meta OAuth Divider & Button */}
+                <div className="my-4 flex items-center gap-3 text-xs text-slate-400">
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                  <span>or</span>
+                  <div className="h-px flex-1 bg-slate-200 dark:bg-slate-800" />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleMetaAuth()}
+                  disabled={metaBusy || busy}
+                  className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-900 dark:text-white text-sm font-semibold inline-flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="w-4 h-4 fill-[#0866FF] shrink-0"
+                  >
+                    <path d="M24 12.073C24 5.405 18.627 0 12 0S0 5.405 0 12.073c0 6.026 4.388 11.022 10.125 11.927v-8.437H7.078v-3.49h3.047V9.41c0-3.025 1.792-4.697 4.533-4.697 1.313 0 2.686.236 2.686.236v2.97h-1.514c-1.491 0-1.956.93-1.956 1.886v2.268h3.328l-.532 3.49h-2.796V24C19.612 23.095 24 18.1 24 12.073z" />
+                  </svg>
+                  <span>
+                    {metaBusy
+                      ? 'Connecting with Meta...'
+                      : authMode === 'login'
+                      ? 'Sign in with Meta'
+                      : 'Sign up with Meta'}
+                  </span>
+                </button>
+
+                {!metaConfigured && showMetaSetupHint && (
+                  <div className="mt-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-800 dark:text-amber-200 space-y-1.5">
+                    <div className="font-semibold inline-flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      Meta App Setup Required
+                    </div>
+                    <p className="leading-relaxed">
+                      Add <code className="font-mono">META_CLIENT_ID</code> and{' '}
+                      <code className="font-mono">META_CLIENT_SECRET</code> in Settings &gt; Secrets, and add this Valid OAuth Redirect URI in your Meta Developer App:
+                    </p>
+                    <div className="font-mono text-[11px] break-all px-2.5 py-1.5 rounded bg-white/70 dark:bg-slate-950/70 border border-amber-500/20 select-all">
+                      {displayRedirectUri}
+                    </div>
+                  </div>
+                )}
 
                 {errorMsg && (
                   <div className="mt-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 text-xs text-rose-600 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
@@ -266,8 +454,8 @@ export const HeroAuthPage: React.FC<HeroAuthPageProps> = ({
                 <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span>
                     {authMode === 'login'
-                      ? 'New to WASBOT.io? Switch to Create User to register your username.'
-                      : 'Usernames support 2–24 characters (letters, numbers, spaces, dots, hyphens).'}
+                      ? 'Use your username or Meta account to enter WASBOT.io.'
+                      : 'Create a profile with Meta or choose a 2–24 character username.'}
                   </span>
                 </div>
               </div>

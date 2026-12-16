@@ -9,6 +9,10 @@ export interface UserAccount {
   displayName: string;
   createdAt: string;
   lastLoginAt: string;
+  authProvider?: 'local' | 'meta';
+  metaId?: string;
+  email?: string;
+  avatarUrl?: string;
 }
 
 export interface CustomCommandItem {
@@ -120,6 +124,50 @@ export function loginUser(rawUsername: string): { user: UserAccount; token: stri
   existing.lastLoginAt = new Date().toISOString();
   saveUsers(users);
   return { user: existing, token: issueToken(existing) };
+}
+
+export function upsertMetaUser(profile: {
+  metaId: string;
+  name: string;
+  email?: string;
+  avatarUrl?: string;
+}): { user: UserAccount; isNewUser: boolean } {
+  const cleanId = profile.metaId.trim();
+  const cleanName = (profile.name || 'Meta User').trim().slice(0, 48) || 'Meta User';
+  const cleanEmail = profile.email?.trim() || undefined;
+  const cleanAvatar = profile.avatarUrl?.trim() || undefined;
+  const users = loadUsers();
+  const now = new Date().toISOString();
+
+  const existing = users.find(
+    (u) => u.metaId === cleanId || (cleanEmail && u.email && u.email.toLowerCase() === cleanEmail.toLowerCase())
+  );
+  if (existing) {
+    existing.displayName = cleanName;
+    existing.metaId = cleanId;
+    existing.authProvider = 'meta';
+    if (cleanEmail) existing.email = cleanEmail;
+    if (cleanAvatar) existing.avatarUrl = cleanAvatar;
+    existing.lastLoginAt = now;
+    saveUsers(users);
+    return { user: existing, isNewUser: false };
+  }
+
+  const slugBase = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 14) || 'meta_user';
+  const user: UserAccount = {
+    id: crypto.randomUUID(),
+    username: `${slugBase}_${cleanId.slice(-4)}`,
+    displayName: cleanName,
+    createdAt: now,
+    lastLoginAt: now,
+    authProvider: 'meta',
+    metaId: cleanId,
+    ...(cleanEmail ? { email: cleanEmail } : {}),
+    ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+  };
+  users.unshift(user);
+  saveUsers(users);
+  return { user, isNewUser: true };
 }
 
 export function verifyBearerToken(authHeader: string | undefined): UserAccount | null {

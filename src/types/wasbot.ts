@@ -29,6 +29,10 @@ export interface UserAccount {
   displayName: string;
   createdAt: string;
   lastLoginAt: string;
+  authProvider?: 'local' | 'meta';
+  metaId?: string;
+  email?: string;
+  avatarUrl?: string;
 }
 
 export interface CustomCommandItem {
