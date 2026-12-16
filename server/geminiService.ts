@@ -8,13 +8,15 @@ import {
 const MODEL_ID = 'gemini-4-hydrogen';
 
 let cachedClient: GoogleGenAI | null = null;
+let cachedApiKey = '';
 
 function getClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) {
     throw new Error('OFFLINE_NO_API_KEY');
   }
-  if (!cachedClient) {
+  if (!cachedClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
     cachedClient = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -33,6 +35,8 @@ export interface GeminiRequestOptions {
   imageMimeType?: string;
   history?: Array<{ role: 'user' | 'model'; text: string }>;
   timeoutMs?: number;
+  conversational?: boolean;
+  senderName?: string;
 }
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -43,7 +47,11 @@ async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
     } catch (err) {
       lastErr = err;
       const msg = err instanceof Error ? err.message : String(err);
-      const isTransient = msg.includes('503') || msg.includes('429') || msg.includes('UNAVAILABLE') || msg.includes('RESOURCE_EXHAUSTED');
+      const isTransient =
+        msg.includes('503') ||
+        msg.includes('429') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.includes('RESOURCE_EXHAUSTED');
       if (!isTransient || attempt === maxRetries) {
         break;
       }
@@ -77,6 +85,8 @@ export async function askGemini(
     return {
       text: smartOfflineAnswer(cleanPrompt || 'Describe image', {
         systemInstruction: options.systemInstruction,
+        conversational: options.conversational,
+        senderName: options.senderName,
       }),
       model: 'wasbot-offline-smart-brain',
     };
@@ -86,9 +96,11 @@ export async function askGemini(
 
   const systemInstruction =
     options.systemInstruction?.trim() ||
-    'You are WASBOT.io AI, a concise, helpful WhatsApp assistant inspired by Levanter. Format replies cleanly for messaging (short paragraphs, clear bullet points, no excessive markdown clutter).';
+    (options.conversational
+      ? 'You are chatting directly with the user on WhatsApp like a helpful, natural friend. Reply warmly, clearly, and concisely in plain conversation without robotic bot headers or command menus unless asked.'
+      : 'You are WASBOT.io AI, a concise, helpful WhatsApp assistant inspired by Levanter. Format replies cleanly for messaging (short paragraphs, clear bullet points, no excessive markdown clutter).');
 
-  const timeoutMs = Math.max(2000, options.timeoutMs ?? 12000);
+  const timeoutMs = Math.max(2500, options.timeoutMs ?? 12000);
   const runWithTimeout = async <T>(promise: Promise<T>): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
@@ -107,60 +119,78 @@ export async function askGemini(
     if (options.imageBase64 && options.imageMimeType) {
       const mimeType = options.imageMimeType;
       const data = options.imageBase64;
-      const response = await runWithTimeout(
+      const interaction = await runWithTimeout(
         withRetry(() =>
-          ai.models.generateContent({
+          ai.interactions.create({
             model: MODEL_ID,
-            contents: {
-              parts: [
-                { inlineData: { mimeType, data } },
-                { text: cleanPrompt || 'Describe this image clearly and concisely.' },
-              ],
-            },
-            config: { systemInstruction },
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'low' },
+            store: false,
+            input: [
+              { type: 'image', data, mime_type: mimeType },
+              { type: 'text', text: cleanPrompt || 'Describe this image clearly and concisely.' },
+            ],
           })
         )
       );
+      const outText = (interaction.output_text || '').trim();
       return {
-        text: (response.text || '').trim() || 'No response returned by Gemini.',
+        text: outText || 'I received the image, but could not generate a reply. Try asking again!',
         model: MODEL_ID,
       };
     }
 
     if (options.history && options.history.length > 0) {
-      const chat = ai.chats.create({
-        model: MODEL_ID,
-        config: { systemInstruction },
-        history: options.history.map((m) => ({
-          role: m.role,
-          parts: [{ text: m.text }],
-        })),
-      });
-      const response = await runWithTimeout(withRetry(() => chat.sendMessage({ message: cleanPrompt })));
+      const steps = [
+        ...options.history.slice(-10).map((m) =>
+          m.role === 'model'
+            ? { type: 'model_output' as const, content: [{ type: 'text' as const, text: m.text }] }
+            : { type: 'user_input' as const, content: [{ type: 'text' as const, text: m.text }] }
+        ),
+        { type: 'user_input' as const, content: [{ type: 'text' as const, text: cleanPrompt }] },
+      ];
+      const interaction = await runWithTimeout(
+        withRetry(() =>
+          ai.interactions.create({
+            model: MODEL_ID,
+            system_instruction: systemInstruction,
+            generation_config: { thinking_level: 'low' },
+            store: false,
+            input: steps,
+          })
+        )
+      );
+      const outText = (interaction.output_text || '').trim();
       return {
-        text: (response.text || '').trim() || 'No response returned by Gemini.',
+        text: outText || 'Could you rephrase that for me?',
         model: MODEL_ID,
       };
     }
 
-    const response = await runWithTimeout(
+    const interaction = await runWithTimeout(
       withRetry(() =>
-        ai.models.generateContent({
+        ai.interactions.create({
           model: MODEL_ID,
-          contents: cleanPrompt,
-          config: { systemInstruction },
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          input: cleanPrompt,
         })
       )
     );
+    const outText = (interaction.output_text || '').trim();
 
     return {
-      text: (response.text || '').trim() || 'No response returned by Gemini.',
+      text: outText || 'No response returned by Gemini.',
       model: MODEL_ID,
     };
-  } catch {
+  } catch (err) {
+    console.warn('[WASBOT Gemini] Request failed, falling back to offline brain:', err instanceof Error ? err.message : err);
     return {
       text: smartOfflineAnswer(cleanPrompt || 'Help me with this request', {
         systemInstruction: options.systemInstruction,
+        conversational: options.conversational,
+        senderName: options.senderName,
       }),
       model: 'wasbot-offline-smart-brain',
     };

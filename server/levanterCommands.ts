@@ -192,7 +192,8 @@ export function renderLevanterMenu(prefix: string, filterArg: string): string {
     return `🚀 *WASBOT.io FULL MENU (${ALL_CAPABILITIES.length.toLocaleString()}+ Commands)*
 _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 
-⚡ *1. Core Bot, Offline Brain & Chat Tools*
+⚡ *1. Core Bot, Natural Chat (.m) & Chat Tools*
+• \`${prefix}m <anything>\` — Chat naturally or ask the bot to do anything
 • \`${prefix}alive\` — Bot status, RAM, uptime, Offline Brain & Keep-Alive
 • \`${prefix}offline [on|off]\` — Force 100% local Offline Smart Brain mode
 • \`${prefix}clear\` / \`${prefix}clearchat\` — Clear chat messages only (keeps bot & games active)
@@ -208,22 +209,22 @@ _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 • _Snake Pro:_ Reply \`up×3\`, \`right×4\`, \`up×2 right×3\`, or \`up\`
 
 🛡️ *3. Privacy, Anti-VV, Anti-Block & Chat Sync*
-• \`${prefix}vv\` / \`${prefix}antivv\` / \`${prefix}antivvoicenote\` / \`${prefix}antivvideo\` — Unlock View-Once photos, videos & voice notes
-• \`${prefix}antiviewdelettext\` / \`${prefix}antirestordeletedvoicenote\` / \`${prefix}antirestordeletedvideo\` / \`${prefix}antirestordeletedchatsticker\` — Auto-restore deleted texts & media
+• \`${prefix}vv\` / \`${prefix}vv2\` / \`${prefix}vv3\` (\`${prefix}save\`) / \`${prefix}antivv on|off\` — Unlock & save View-Once photos, videos & voice notes
+• \`${prefix}antiviewdelettext\` / \`${prefix}restoredelettext\` / \`${prefix}antirestordeletedvoicenote\` / \`${prefix}antirestordeletedvideo\` / \`${prefix}antirestordeletedchatsticker\` — Auto-restore deleted texts & media
 • \`${prefix}antiunblockself\` / \`${prefix}anticannotblockme\` / \`${prefix}antusercannotblockme\` — Anti-block & self-unblock shield
 • \`${prefix}antoldchatsync\` / \`${prefix}antnewchatsync\` / \`${prefix}antsyncandrestorallchatold&new\` / \`${prefix}antrestoralldeletedchatandsync\` — Old & new chat sync
 • \`${prefix}block\` / \`${prefix}unblock\` · \`${prefix}getjids\` · \`${prefix}broadcast\` · \`${prefix}forward\`
 
 📂 *4. Browse All Categories*
-• \`${prefix}m ai\` — Smart AI Brain (Online + Offline) & 220 specialists
-• \`${prefix}m group\` — Levanter Admin & Anti-Spam
-• \`${prefix}m games\` — All ${GAMES_CATALOG.length} Playable Chat & 3D Games
-• \`${prefix}m tools\` — 150 Text Styles & Encoders
-• \`${prefix}m convert\` — 180 Unit & Math Calculators
-• \`${prefix}m fun\` — Jokes, Dice, 8-Ball & Social
-• \`${prefix}m util\` — QR, Budget, Todo, Notes, Passwords
+• \`${prefix}menu ai\` — Smart AI Brain (Online + Offline) & 220 specialists
+• \`${prefix}menu group\` — Levanter Admin & Anti-Spam
+• \`${prefix}menu games\` — All ${GAMES_CATALOG.length} Playable Chat & 3D Games
+• \`${prefix}menu tools\` — 150 Text Styles & Encoders
+• \`${prefix}menu convert\` — 180 Unit & Math Calculators
+• \`${prefix}menu fun\` — Jokes, Dice, 8-Ball & Social
+• \`${prefix}menu util\` — QR, Budget, Todo, Notes, Passwords
 
-💡 _Smart Understanding:_ Ask naturally like *"play random game"*, *"what is 25*4"*, or *"show deleted messages"* — even with no dot or offline!`;
+💬 _Normal Chat & Tasks:_ Start with \`${prefix}m\` to talk naturally or ask me to do something (e.g. \`${prefix}m how are you?\`, \`${prefix}m play snake\`, \`${prefix}m weather in Lagos\`)!`;
   }
 
   const aliasCat: Record<string, string> = {
@@ -288,7 +289,7 @@ export async function handleExtendedLevanterCommand(
   const store = getStore(chatId);
 
   // Menu, Help & Directory
-  if (c === 'menu' || c === 'm') {
+  if (c === 'menu') {
     return renderLevanterMenu(prefix, trimmed);
   }
   if (c === 'help' || c === 'h') {
@@ -546,7 +547,7 @@ Type \`${prefix}menu\` for all categories or \`${prefix}list\` for modules.`;
   if (c === 'lower' || c === 'lc') return trimmed ? trimmed.toLowerCase() : `Usage: \`${prefix}lower HELLO\``;
   if (c === 'title' || c === 'tc') return trimmed ? trimmed.replace(/\b\w/g, (ch) => ch.toUpperCase()) : `Usage: \`${prefix}title hello world\``;
   if (c === 'slug' || c === 'kebab') return trimmed ? trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : `Usage: \`${prefix}slug My Bot App\``;
-  if (c === 'snake' || c === 'sc') return trimmed ? trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') : `Usage: \`${prefix}snake my variable\``;
+  if (c === 'snakecase' || c === 'snake' || c === 'sc') return trimmed ? trimmed.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') : `Usage: \`${prefix}snakecase my variable\``;
   if (c === 'camel' || c === 'cc') return trimmed ? trimmed.toLowerCase().replace(/[^a-z0-9]+(.)/g, (_, chr: string) => chr.toUpperCase()) : `Usage: \`${prefix}camel my variable\``;
   if (c === 'urlenc' || c === 'uenc') return trimmed ? encodeURIComponent(trimmed) : `Usage: \`${prefix}urlenc a b\``;
   if (c === 'urldec' || c === 'udec') return trimmed ? decodeURIComponent(trimmed) : `Usage: \`${prefix}urldec a%20b\``;

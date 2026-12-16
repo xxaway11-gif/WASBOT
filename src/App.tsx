@@ -35,8 +35,8 @@ const INITIAL_WHATSAPP: WhatsAppPublicState = {
   userName: null,
   lastError: null,
   prefix: '.',
-  botMode: 'public',
-  geminiAutoReply: true,
+  botMode: 'private',
+  geminiAutoReply: false,
   geminiSystemPrompt:
     'You are WASBOT.io AI, a fast, witty, concise WhatsApp assistant built on Levanter architecture.',
   afkReason: null,

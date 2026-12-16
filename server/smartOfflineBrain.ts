@@ -570,7 +570,7 @@ export function understandNaturalCommand(
 
   // Privacy / Anti-VV / Anti-Delete / Sync natural phrases
   if (/\b(unlock|open|save|show)\s+(?:the\s+)?view\s*once\b/i.test(low)) {
-    return { cmd: 'antivv', args: '' };
+    return { cmd: 'vv', args: '' };
   }
   if (/\b(show|who|what)\s+.*deleted\s+(?:message|chat|text)/i.test(low)) {
     return { cmd: 'shoulddeletedtext', args: '' };
@@ -792,50 +792,64 @@ const POEMS = [
 
 export function smartOfflineAnswer(
   rawInput: string,
-  options?: { senderName?: string; systemInstruction?: string; cmdName?: string }
+  options?: { senderName?: string; systemInstruction?: string; cmdName?: string; conversational?: boolean }
 ): string {
   const prompt = rawInput.trim();
   const low = prompt.toLowerCase();
   const cmdName = (options?.cmdName || '').toLowerCase();
   const user = options?.senderName || 'Friend';
+  const conversational = Boolean(options?.conversational);
 
   // 1. Direct command-specific smart offline execution for creative/utility commands
   if (cmdName === 'motivate' || cmdName === 'inspire' || /\b(motivate|motivation|inspire)\b/.test(low)) {
-    return `🔥 *Daily Drive:*\n${MOTIVATIONS[Math.floor(Math.random() * MOTIVATIONS.length)]}`;
+    const pick = MOTIVATIONS[Math.floor(Math.random() * MOTIVATIONS.length)];
+    return conversational ? pick : `🔥 *Daily Drive:*\n${pick}`;
   }
   if (cmdName === 'story' || /\bwrite\s+(?:me\s+)?(?:a\s+)?story\b/.test(low)) {
-    return `📖 *Short Story:*\n${STORIES[Math.floor(Math.random() * STORIES.length)]}`;
+    const pick = STORIES[Math.floor(Math.random() * STORIES.length)];
+    return conversational ? pick : `📖 *Short Story:*\n${pick}`;
   }
   if (cmdName === 'poem' || /\bwrite\s+(?:me\s+)?(?:a\s+)?poem\b/.test(low)) {
-    return `✍️ *Short Verse:*\n${POEMS[0]}`;
+    return conversational ? POEMS[0] : `✍️ *Short Verse:*\n${POEMS[0]}`;
   }
   if (cmdName === 'workout' || /\b(workout|exercise\s+plan)\b/.test(low)) {
-    return `💪 *15-Min No-Equipment Workout (Offline Plan):*\n• 3×12 Push-ups\n• 3×15 Bodyweight Squats\n• 3×30s Plank\n• 3×20 Jumping Jacks\n_(Rest 45s between rounds & hydrate!)_`;
+    return `💪 *15-Min No-Equipment Workout:*\n• 3×12 Push-ups\n• 3×15 Bodyweight Squats\n• 3×30s Plank\n• 3×20 Jumping Jacks\n_(Rest 45s between rounds & hydrate!)_`;
   }
   if (cmdName === 'plan' || cmdName === 'roadmap') {
-    return `🗺️ *Smart Action Plan${prompt ? ` for "${prompt}"` : ''}:*\n1. *Define Goal:* Write the exact outcome in 1 sentence.\n2. *First Milestone:* Break into a 20-minute deliverable.\n3. *Track:* Use \`.todo add <step>\` and \`.remind <mins> <task>\`.\n4. *Ship & Review:* Test live, gather feedback, iterate.`;
+    return `🗺️ *Action Plan${prompt ? ` for "${prompt}"` : ''}:*\n1. *Define Goal:* Write the exact outcome in 1 sentence.\n2. *First Milestone:* Break into a 20-minute deliverable.\n3. *Track:* Use \`.todo add <step>\` and \`.remind <mins> <task>\`.\n4. *Ship & Review:* Test live, gather feedback, iterate.`;
   }
   if (cmdName === 'caption' || cmdName === 'bio') {
-    return `✨ *Smart Bio / Caption Ideas:*\n• Building cool things in silence ⚡\n• Zero excuses. Pure execution. 🚀\n• Turning ideas into live systems 💡`;
+    return `✨ *Bio / Caption Ideas:*\n• Building cool things in silence ⚡\n• Zero excuses. Pure execution. 🚀\n• Turning ideas into live systems 💡`;
   }
   if (cmdName === 'debug' || cmdName === 'fix') {
-    return `🛠️ *Smart Offline Debug Checklist${prompt ? ` (${prompt})` : ''}:*\n1. Reproduce the exact failing input & check the first error line.\n2. Verify types, imports, and environment variables.\n3. Log boundary inputs/outputs and isolate server vs client.\n4. Re-compile and test the live endpoint directly.`;
+    return `🛠️ *Debug Checklist${prompt ? ` (${prompt})` : ''}:*\n1. Reproduce the exact failing input & check the first error line.\n2. Verify types, imports, and environment variables.\n3. Log boundary inputs/outputs and isolate server vs client.\n4. Re-compile and test the live endpoint directly.`;
   }
 
   // 2. Greetings & Conversational Self-Awareness
   if (/^(hi|hello|hey|yo|sup|good\s*(morning|afternoon|evening)|howdy|greetings|bawo|ndewo|sannu)\b[!?.]*$/i.test(low)) {
+    if (conversational) {
+      return `Hey ${user}! How's it going? Ask me anything or tell me what you want me to do.`;
+    }
     return `👋 Hey *${user}*! I'm *WASBOT Smart Brain* (Online + 100% Offline Ready).\n\nTry anything naturally:\n• \`games\` — View ALL *${GAMES_CATALOG.length}* games\n• \`play random game\` or \`start snake hard skip\`\n• \`calculate 25% of 4800\` or \`37c to f\`\n• \`clearchat\` · \`antivv\` · \`shoulddeletedtext\`\n• Ask me any coding, productivity, math, or trivia question!`;
   }
 
   if (/\b(who\s+are\s+you|what\s+are\s+you|your\s+name|who\s+made\s+you|what\s+can\s+you\s+do)\b/i.test(low)) {
+    if (conversational) {
+      return `I'm your personal WhatsApp assistant! You can chat with me normally using .m, ask questions, or tell me to do things like play games, check the weather, translate text, unlock view-once media, or restore deleted messages.`;
+    }
     return `🧠 *I am WASBOT.io Smart Assistant*\n• *Mode:* Hybrid AI (Gemini + 100% Local Offline Brain)\n• *Games:* *${GAMES_CATALOG.length}* interactive games + Unlimited Multi-User + Auto-Gen\n• *Commands:* *${ALL_CAPABILITIES.length}+* built-in tools, math, converters, text styles, Anti-VV, Anti-Delete & Chat Sync\n• *Try:* Send \`.games\`, \`.random\`, \`.menu\`, or ask any question!`;
   }
 
   if (/^(thanks|thank\s*you|thx|ty|appreciate|daalu|nagode|ese)\b/i.test(low)) {
-    return `🤝 Anytime, *${user}*! Ready whenever you want to run a command, ask a question, or play a game.`;
+    return conversational
+      ? `Anytime, ${user}! Let me know whenever you need anything else.`
+      : `🤝 Anytime, *${user}*! Ready whenever you want to run a command, ask a question, or play a game.`;
   }
 
   if (/\b(how\s+are\s+you|how\s+you\s+dey|how\s+is\s+it\s+going)\b/i.test(low)) {
+    if (conversational) {
+      return `I'm doing great, ${user}! What's on your mind?`;
+    }
     const upMin = Math.floor(process.uptime() / 60);
     return `⚡ Running fast at 100% efficiency! Uptime: *${upMin}m*, *${GAMES_CATALOG.length}* games loaded, and my offline smart engine is wide awake. How can I help you, *${user}*?`;
   }
@@ -853,13 +867,17 @@ export function smartOfflineAnswer(
   // 4. Offline Knowledge Base Matching
   for (const entry of OFFLINE_KB) {
     if (entry.keys.test(low) || (cmdName && entry.keys.test(cmdName))) {
-      return `🧠 *${entry.title}* _(Offline Smart Brain)_\n\n${entry.body}`;
+      return conversational ? entry.body : `🧠 *${entry.title}* _(Offline Smart Brain)_\n\n${entry.body}`;
     }
   }
 
   // 5. Role-specific smart offline answer if an AI specialist command was invoked
   if (cmdName && cmdName in AI_ROLE_MAP) {
     return `🧠 *${cmdName.toUpperCase()} Assistant* _(Offline Mode)_\n\n*Topic:* ${prompt}\n• *Key Principle:* Break "${prompt}" into clear constraints, measurable inputs, and actionable steps.\n• *Next Step:* Use \`.todo add ${prompt.slice(0, 30)}\` to track it or connect Gemini API key for deep long-form generation.`;
+  }
+
+  if (conversational) {
+    return `I'm currently in offline mode (or GEMINI_API_KEY isn't set on the server yet), so I can't give a full AI reply to "${prompt.slice(0, 120)}" right now. Add GEMINI_API_KEY in your Render environment variables for full natural AI chat — or ask me to run any action like weather, math, search, games, view-once, or deleted messages!`;
   }
 
   // 6. Smart Fuzzy Suggestion + Context-Aware Offline Synthesis for random commands or questions

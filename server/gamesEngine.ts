@@ -1070,14 +1070,18 @@ function ensurePlayerInSession(
   session: ChatSessionState,
   senderId: string,
   senderName: string
-): MultiplayerPlayer {
-  let found = session.players.find((p) => p.id === senderId || p.name.toLowerCase() === senderName.toLowerCase());
-  if (!found) {
-    const symbol = PLAYER_SYMBOLS[session.players.length % PLAYER_SYMBOLS.length];
-    found = { id: senderId, name: senderName, score: 0, symbol };
-    session.players.push(found);
+): { player: MultiplayerPlayer; isNew: boolean } {
+  const existing = session.players.find((p) => p.id === senderId);
+  if (existing) {
+    return { player: existing, isNew: false };
   }
-  return found;
+  const baseName = senderName.trim() || `Player ${session.players.length + 1}`;
+  const hasSameName = session.players.some((p) => p.name.toLowerCase() === baseName.toLowerCase());
+  const finalName = hasSameName ? `${baseName} #${session.players.length + 1}` : baseName;
+  const symbol = PLAYER_SYMBOLS[session.players.length % PLAYER_SYMBOLS.length];
+  const created: MultiplayerPlayer = { id: senderId, name: finalName, score: 0, symbol };
+  session.players.push(created);
+  return { player: created, isNew: true };
 }
 
 function armTurnTimeout(session: ChatSessionState, prefix: string): void {
@@ -1162,8 +1166,13 @@ function buildPlayingBoardMessage(session: ChatSessionState, prefix: string): st
   if (session.engine === 'tictactoe') {
     const size = session.tttSize!;
     const current = session.players[session.turnIndex] || session.players[0];
+    const hasHumanOpponent = isMp && session.players.length >= 2;
     return `🎮 *${session.title}* (#${session.gameDef?.id || 1})${isMp ? ' · *MULTIPLAYER*' : ''}${roster}\n${
-      isMp ? `👉 Turn: ${current.symbol} *${current.name}*` : 'You are ❌ · Bot is ⭕'
+      hasHumanOpponent
+        ? `👉 Turn: ${current.symbol} *${current.name}*`
+        : isMp
+        ? `You are ❌ · Waiting for opponent (currently vs Bot — another player can still type \`${prefix}enter\` to join!)`
+        : 'You are ❌ · Bot is ⭕'
     } · ${clockNote}\n\n${renderTttBoard(session.tttBoard!, size)}\n\nReply with a square number (*1-${size * size}*) or \`${prefix}stop\`.`;
   }
 
@@ -1533,12 +1542,18 @@ export function hasActiveChatGame(chatId: string): boolean {
   return chatSessions.has(chatId);
 }
 
+export function hasActiveMultiplayerGame(chatId: string): boolean {
+  const s = chatSessions.get(chatId);
+  return Boolean(s && s.mode === 'multiplayer' && (s.status === 'lobby' || s.status === 'playing'));
+}
+
 export function handleActiveGameReply(
   chatId: string,
   rawInput: string,
   prefix: string,
   senderId = 'player',
-  senderName = 'Player'
+  senderName = 'Player',
+  allowStop = true
 ): string | null {
   const session = chatSessions.get(chatId);
   if (!session) return null;
@@ -1546,7 +1561,7 @@ export function handleActiveGameReply(
   const trimmed = rawInput.trim();
   const lower = trimmed.toLowerCase();
 
-  if (lower === 'stop' || lower === 'quit' || lower === 'end' || lower === 'exit') {
+  if (allowStop && (lower === 'stop' || lower === 'quit' || lower === 'end' || lower === 'exit')) {
     const lb = session.mode === 'multiplayer' && session.players.length > 0 ? `\n\n🏆 *Final Standings:*\n${formatLeaderboard(session.players)}` : '';
     endChatSession(chatId);
     return `🛑 Ended *${session.title}*.${lb}\n\nSend \`${prefix}start\` or \`${prefix}mp <game>\` to play again.`;
@@ -1555,15 +1570,20 @@ export function handleActiveGameReply(
   // While lobby is counting down, accept enter / go cleanly even without prefix
   if (session.status === 'lobby') {
     if (lower === 'enter' || lower === 'join') {
-      const player = ensurePlayerInSession(session, senderId, senderName);
-      const secs = Math.max(1, Math.ceil(((session.expiresAt || Date.now()) - Date.now()) / 1000));
+      const { player, isNew } = ensurePlayerInSession(session, senderId, senderName);
+      const countdownStatus = session.expiresAt
+        ? `*${Math.max(1, Math.ceil((session.expiresAt - Date.now()) / 1000))}s* (or \`${prefix}go\` to launch now)`
+        : `*OFF* (waiting for host \`${prefix}go\`)`;
       const roster = session.players.map((p) => `${p.symbol} *${p.name}*`).join(', ');
-      const msg = `✅ ${player.symbol} *${player.name} entered the match!*\n👥 *Players (${session.players.length} / ♾️):* ${roster}\n⏳ *Starts in:* *${secs}s* (or \`${prefix}go\` to launch now)`;
+      const headline = isNew
+        ? `✅ ${player.symbol} *${player.name} joined the match!*`
+        : `ℹ️ ${player.symbol} *${player.name}* is already in the lobby!`;
+      const msg = `${headline}\n👥 *Players (${session.players.length} / ♾️):* ${roster}\n⏳ *Starts in:* ${countdownStatus}`;
       session.lastMessage = msg;
       notifyChatAndClients(chatId, '', session);
       return msg;
     }
-    if (lower === 'go' || lower === 'begin') {
+    if (allowStop && (lower === 'go' || lower === 'begin')) {
       const msg = launchLobbyNow(chatId, prefix);
       notifyChatAndClients(chatId, '', session);
       return msg;
@@ -1571,11 +1591,10 @@ export function handleActiveGameReply(
     return null;
   }
 
-  // In multiplayer, make sure active participants are tracked on leaderboard
+  // In multiplayer, make sure active participants are tracked on leaderboard strictly by senderId
   const actor =
     session.mode === 'multiplayer'
-      ? session.players.find((p) => p.id === senderId || p.name.toLowerCase() === senderName.toLowerCase()) ||
-        ensurePlayerInSession(session, senderId, senderName)
+      ? ensurePlayerInSession(session, senderId, senderName).player
       : session.players[0];
 
   const reply = processEngineMove(chatId, session, actor, trimmed, lower, prefix);
@@ -1609,7 +1628,7 @@ function processEngineMove(
 
     if (session.mode === 'multiplayer' && session.players.length >= 2) {
       const expected = session.players[session.turnIndex % session.players.length];
-      if (actor.id !== expected.id && actor.name.toLowerCase() !== expected.name.toLowerCase()) {
+      if (actor.id !== expected.id) {
         return `⏳ It is *${expected.symbol} ${expected.name}*'s turn right now!`;
       }
       board[pos] = expected.symbol;
@@ -2507,16 +2526,22 @@ export function handleChatGameCommand(
     if (!existing) {
       return `No multiplayer lobby is open right now.\nStart one with \`${prefix}mp <game>\` (e.g. \`${prefix}mp football\`)!`;
     }
-    const player = ensurePlayerInSession(existing, senderId, senderName);
+    const { player, isNew } = ensurePlayerInSession(existing, senderId, senderName);
+    const roster = existing.players.map((p) => `${p.symbol} *${p.name}*`).join(', ');
     if (existing.status === 'lobby') {
       const countdownStatus = existing.expiresAt
         ? `*${Math.max(1, Math.ceil((existing.expiresAt - Date.now()) / 1000))}s* remaining`
         : `*OFF* (waiting for host \`${prefix}go\`)`;
-      const roster = existing.players.map((p) => `${p.symbol} *${p.name}*`).join(', ');
       notifyChatAndClients(chatId, '', existing);
-      return `✅ ${player.symbol} *${player.name} entered the match!*\n👥 *Players (${existing.players.length} / ♾️):* ${roster}\n⏳ *Countdown:* ${countdownStatus}`;
+      const headline = isNew
+        ? `✅ ${player.symbol} *${player.name} joined the match!*`
+        : `ℹ️ ${player.symbol} *${player.name}* is already in the lobby!`;
+      return `${headline}\n👥 *Players (${existing.players.length} / ♾️):* ${roster}\n⏳ *Countdown:* ${countdownStatus}`;
     }
-    return `✅ ${player.symbol} *${player.name}* joined the ongoing *${existing.title}* match! (${existing.players.length} players active)`;
+    notifyChatAndClients(chatId, '', existing);
+    return isNew
+      ? `✅ ${player.symbol} *${player.name}* joined the ongoing *${existing.title}* match!\n👥 *Players (${existing.players.length}):* ${roster}`
+      : `ℹ️ ${player.symbol} *${player.name}* is already playing in *${existing.title}* (${existing.players.length} players active).`;
   }
 
   if (cleanCmd === 'go' || cleanCmd === 'begin') {
