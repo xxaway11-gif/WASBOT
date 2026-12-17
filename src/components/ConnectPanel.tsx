@@ -235,6 +235,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                 </div>
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-200">
                   {whatsapp.companionMode === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}
+                  {whatsapp.linkedPlatform ? ` · ${whatsapp.linkedPlatform}` : ''}
                 </span>
               </div>
               <div className="text-xl font-display font-bold text-slate-900 dark:text-white">

@@ -112,6 +112,7 @@ const CORE_COMMANDS: Array<Omit<BotCapability, 'id'>> = [
   { cmd: 'go', aliases: ['begin'], category: 'Games & Arcade', usage: 'go', description: 'Start an open multiplayer lobby immediately without waiting for the timer.' },
   { cmd: 'players', aliases: ['scores', 'lb'], category: 'Games & Arcade', usage: 'players', description: 'Show all players and live scores in the active multiplayer game.' },
   { cmd: 'games', aliases: ['glist', 'arcade'], category: 'Games & Arcade', usage: 'games [search]', description: 'Browse or search all 108 playable 3D & emoji chat games.' },
+  { cmd: 'rpg', aliases: ['rpgworld'], category: 'Games & Arcade', usage: 'rpg [menu|hunt|fight|shop|bank|attack|lb|help]', description: 'Persistent Levanter RPG World: hunts, infinite bosses, anime cards, pets, daily deals, bank, lottery & PvP.' },
   { cmd: 'stop', aliases: ['x', 'quit', 'end'], category: 'Games & Arcade', usage: 'stop', description: 'Stop the currently running game or multiplayer lobby in this chat.' },
   { cmd: 'move', aliases: ['mv'], category: 'Games & Arcade', usage: 'move <input>', description: 'Submit a move (or simply reply without prefix).' },
   { cmd: 'wcg', aliases: ['wordchain'], category: 'Games & Arcade', usage: 'wcg [word] [mp]', description: 'Play Word Chain Game solo or unlimited multiplayer.' },

@@ -49,6 +49,7 @@ import { ALL_CAPABILITIES, AI_ROLE_MAP } from '../shared/levanterCatalog.ts';
 import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
 import { buildOptionalDetailRequest, type PendingDetailRequest } from './webBrowserService.ts';
 import { convertToWhatsAppSticker } from './stickerConverter.ts';
+import { executeRpgCommand, extractRpgButtonCmd, sendRpgMenuButtons } from './rpgPlugin.ts';
 
 export type ConnectionState =
   | 'disconnected'
@@ -109,6 +110,7 @@ export interface WhatsAppPublicState {
   connectionState: ConnectionState;
   mode: 'qr' | 'phone' | null;
   companionMode: 'android' | 'web';
+  linkedPlatform?: string | null;
   qrDataUrl: string | null;
   pairingCode: string | null;
   phoneNumber: string | null;
@@ -133,6 +135,7 @@ const DEFAULT_PLUGINS: PluginItem[] = [
   { id: 'gemini', name: 'Gemini AI & 220 Specialists', command: '.ai / .g / .explain', category: 'ai', description: 'Ask Gemini AI, summarize, code, debug, or query 220 AI specialist roles.', enabled: true },
   { id: 'trt', name: 'Smart Translator', command: '.trt <lang> <text>', category: 'ai', description: 'Instant multilingual translation powered by Gemini.', enabled: true },
   { id: 'games', name: '108 Games & Unlimited MP', command: '.start / .mp / .enter', category: 'games', description: 'Play 108 3D/emoji games solo or unlimited-player 40s multiplayer.', enabled: true },
+  { id: 'rpg', name: 'RPG World (.rpg)', command: '.rpg [menu|hunt|fight|shop|lb]', category: 'games', description: 'Full persistent Levanter RPG: hunts, infinite bosses, anime cards, pets, bank, PvP & lottery.', enabled: true },
   { id: 'antivv', name: 'Anti-ViewOnce Vault (.vv)', command: '.vv / .antivv on|off', category: 'moderation', description: 'Unwrap and auto-save incoming View-Once photos, videos, and audio.', enabled: true },
   { id: 'antivvoicenote', name: 'Anti-VV Voice Note', command: '.antivvoicenote on|off', category: 'moderation', description: 'Auto-unlock and save incoming View-Once voice notes immediately.', enabled: true },
   { id: 'antivvideo', name: 'Anti-VV Video Guard', command: '.antivvideo on|off', category: 'moderation', description: 'Auto-unlock and save incoming View-Once videos immediately.', enabled: true },
@@ -162,7 +165,7 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'trt', 'joke', 'fact', 'quote', 'flip', 'dice', '8ball', 'calc', 'c', 'qr', 'pass',
   'uuid', 'vars', 'b64', 'c2f', 'todo', 'note', 'budget', 'poll', 'tagall', 'hidetag', 'tag',
   'everyone', 'antilink', 'fancy', 'weather', 'wiki', 'afk', 'block', 'unblock', 'broadcast',
-  'forward', 'getjids', 'setabout', 'setstatus', 'vv', 'vb', 'vv2', 'vv3', 'readviewonce', 'viewonce2', 'antivv', 'antivvoicenote', 'antivvideo',
+  'forward', 'getjids', 'setabout', 'setstatus', 'vv', 'vb', 'vv2', 'vv3', 'vvdiag', 'readviewonce', 'viewonce2', 'antivv', 'antivvoicenote', 'antivvideo',
   'antiviewdelettext', 'viewdelettext', 'restoredelettext', 'antirestordeletedchat', 'antirestoredeletedchat',
   'antirestordeletedvoicenote', 'antirestoredeletedvoicenote', 'antirestordeletedvideo', 'antirestoredeletedvideo',
   'antirestordeletedchatsticker', 'antirestoredeletedchatsticker', 'antirestoredeletedsticker',
@@ -179,7 +182,7 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'kick', 'add', 'promote', 'demote', 'mute', 'unmute', 'invite', 'revoke', 'gname', 'gdesc',
   'ison', 'sticker', 'browse', 'browser', 'web', 'website', 'url', 'search', 'google', 'ddg',
   'lookup', 'internet', 'news', 'headlines', 'define', 'shop', 'buy', 'compare', 'flight',
-  'hotel', 'trip', 'travel', 'plan', 'recommend', 'email', 'essay', 'recipe',
+  'hotel', 'trip', 'travel', 'plan', 'recommend', 'email', 'essay', 'recipe', 'rpg', 'rpgworld',
 ]);
 
 interface CachedIncomingMsg {
@@ -647,6 +650,25 @@ export class WhatsAppBotManager {
     }
   }
 
+  private getLinkedPlatform(): string | null {
+    const livePlatform = this.sock?.authState?.creds?.platform;
+    if (typeof livePlatform === 'string' && livePlatform.trim()) {
+      return livePlatform.trim();
+    }
+    try {
+      const credsPath = path.join(this.authDir, 'creds.json');
+      if (fs.existsSync(credsPath)) {
+        const parsed = JSON.parse(fs.readFileSync(credsPath, 'utf-8')) as { platform?: unknown };
+        if (typeof parsed?.platform === 'string' && parsed.platform.trim()) {
+          return parsed.platform.trim();
+        }
+      }
+    } catch {
+      // Ignore disk read errors
+    }
+    return null;
+  }
+
   private readSavedCompanionMode(): 'android' | 'web' {
     try {
       const modePath = path.join(this.authDir, 'companion-mode.json');
@@ -658,6 +680,10 @@ export class WhatsAppBotManager {
       }
     } catch {
       // Fall back below
+    }
+    const diskPlatform = this.getLinkedPlatform();
+    if (diskPlatform && diskPlatform.toLowerCase().includes('android')) {
+      return 'android';
     }
     // Default to Ubuntu (Chrome)
     return 'web';
@@ -677,6 +703,7 @@ export class WhatsAppBotManager {
       connectionState: this.connectionState,
       mode: this.mode,
       companionMode: this.companionMode,
+      linkedPlatform: this.getLinkedPlatform(),
       qrDataUrl: this.qrDataUrl,
       pairingCode: this.pairingCode,
       phoneNumber: this.phoneNumber,
@@ -2347,8 +2374,16 @@ export class WhatsAppBotManager {
             continue;
           }
           if (msg.key.id) {
-            this.unavailableViewOnceIds.delete(msg.key.id);
-            this.unavailableViewOnceInfoById.delete(msg.key.id);
+            const hasContent =
+              Boolean(getContentType(msg.message as Parameters<typeof getContentType>[0])) ||
+              Boolean(this.extractMediaDetails(msg.message as Record<string, unknown>));
+            if (hasContent) {
+              if (this.unavailableViewOnceIds.has(msg.key.id)) {
+                this.recordVvDiag('pdo-received', `id=${msg.key.id} keys=${Object.keys(msg.message as Record<string, unknown>).join(',')}`);
+              }
+              this.unavailableViewOnceIds.delete(msg.key.id);
+              this.unavailableViewOnceInfoById.delete(msg.key.id);
+            }
           }
           if (msg.key.id && this.sentMessageIds.has(msg.key.id)) continue;
           const remoteJid = msg.key.remoteJid;
@@ -2480,7 +2515,9 @@ export class WhatsAppBotManager {
             );
           });
 
-          if (!text) continue;
+          const rpgButtonCmd = !text ? extractRpgButtonCmd(msg) : null;
+          const incomingText = text || (rpgButtonCmd ? `${this.prefix}rpg ${rpgButtonCmd}` : '');
+          if (!incomingText) continue;
           if (type !== 'notify') continue;
 
           if (!isOwner && this.blockedJids.has(senderId)) continue;
@@ -2489,7 +2526,7 @@ export class WhatsAppBotManager {
           // ONLY allow joining/playing inside an active .mp multiplayer game in this chat!
           if (this.botMode === 'private' && !isOwner) {
             if (this.isPluginOn('games') && hasActiveMultiplayerGame(canonicalChatId)) {
-              const cleanTrim = text.trim();
+              const cleanTrim = incomingText.trim();
               const matchedPfx = Array.from(new Set([this.prefix, '.', '!', '/', '#'])).find((px) =>
                 cleanTrim.startsWith(px)
               );
@@ -2530,7 +2567,7 @@ export class WhatsAppBotManager {
               }
 
               if (guestReply) {
-                this.pushLog('in', senderLabel, text);
+                this.pushLog('in', senderLabel, incomingText);
                 const hasGameAfter = hasActiveChatGame(canonicalChatId);
                 if (guestMeta.isGameTurn) {
                   await this.sendGameBoardOrEdit(
@@ -2557,11 +2594,11 @@ export class WhatsAppBotManager {
             continue;
           }
 
-          this.pushLog('in', senderLabel, text);
+          this.pushLog('in', senderLabel, incomingText);
 
           // Enforce live blocked word filter on non-command messages
-          const lowerText = text.toLowerCase();
-          const pfxHit = [this.prefix, '.', '!', '/', '#'].some((px) => text.trim().startsWith(px));
+          const lowerText = incomingText.toLowerCase();
+          const pfxHit = [this.prefix, '.', '!', '/', '#'].some((px) => incomingText.trim().startsWith(px));
           if (!pfxHit && !isOwner && this.blockedWordRules.length > 0) {
             const matchedRule = this.blockedWordRules.find(
               (r) =>
@@ -2580,10 +2617,12 @@ export class WhatsAppBotManager {
             }
           }
 
-          const replyMeta = { isGameTurn: false };
+          const replyMeta: { isGameTurn: boolean; mentions?: string[]; sendRpgButtons?: boolean } = {
+            isGameTurn: false,
+          };
           const reply = await this.processIncomingText(
             canonicalChatId,
-            text,
+            incomingText,
             senderLabel,
             senderId,
             false,
@@ -2609,16 +2648,39 @@ export class WhatsAppBotManager {
               );
             } else {
               let sentMsg: WAMessage | undefined;
+              const sendPayload = replyMeta.mentions?.length
+                ? { text: reply, mentions: replyMeta.mentions }
+                : { text: reply };
               try {
-                sentMsg = await sock.sendMessage(remoteJid, { text: reply }, { quoted: msg });
+                sentMsg = await sock.sendMessage(remoteJid, sendPayload, { quoted: msg });
               } catch {
                 sentMsg =
-                  (await sock.sendMessage(remoteJid, { text: reply }).catch((err) => {
+                  (await sock.sendMessage(remoteJid, sendPayload).catch((err) => {
                     this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
                     return undefined;
                   })) || undefined;
               }
               this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+
+              if (replyMeta.sendRpgButtons) {
+                void sendRpgMenuButtons(sock, remoteJid, this.prefix)
+                  .then((btnMsgId) => {
+                    if (btnMsgId) {
+                      this.trackSentMessage(
+                        btnMsgId,
+                        { remoteJid, id: btnMsgId, fromMe: true },
+                        remoteJid
+                      );
+                    }
+                  })
+                  .catch((err) => {
+                    this.pushLog(
+                      'system',
+                      'RPG',
+                      `Menu buttons not sent: ${err instanceof Error ? err.message : 'Error'}`
+                    );
+                  });
+              }
             }
 
             this.pushLog('out', 'WASBOT.io', reply);
@@ -2710,7 +2772,7 @@ export class WhatsAppBotManager {
     forceAiFallback = false,
     rawMsg?: WAMessage,
     resolvedTypo = false,
-    meta?: { isGameTurn?: boolean },
+    meta?: { isGameTurn?: boolean; mentions?: string[]; sendRpgButtons?: boolean },
     replyJidOverride?: string
   ): Promise<string | null> {
     const wireJid = replyJidOverride || chatId;
@@ -2835,6 +2897,43 @@ export class WhatsAppBotManager {
         meta,
         'assistant'
       );
+    }
+
+    // RPG World (`.rpg ...`)
+    if (cmd === 'rpg' || cmd === 'rpgworld') {
+      if (!this.isPluginOn('rpg')) {
+        return '⚔️ RPG World plugin is currently disabled. Enable it from Dashboard -> Connect or Plugins.';
+      }
+      const quotedCtx = this.getQuotedContext(rawMsg);
+      const mentionedJids = (quotedCtx?.mentionedJid || []).map((j) =>
+        this.resolveCanonicalChatId(j)
+      );
+      const replyParticipant = quotedCtx?.participant
+        ? this.resolveCanonicalChatId(quotedCtx.participant)
+        : null;
+      const rpgSenderJid =
+        senderId === 'console-user'
+          ? this.getSelfJid() || '10000000000@s.whatsapp.net'
+          : senderId;
+      const isRpgOwner =
+        Boolean(rawMsg?.key?.fromMe) ||
+        this.isOwnMessageKey(rawMsg?.key) ||
+        chatId === 'console-tester';
+
+      const rpgRes = executeRpgCommand({
+        chatJid: wireJid,
+        senderJid: rpgSenderJid,
+        pushName: senderName,
+        fromMe: isRpgOwner,
+        prefix: p,
+        match: args,
+        mentionedJids,
+        replyParticipant,
+      });
+      if (!rpgRes) return null;
+      if (meta && rpgRes.mentions?.length) meta.mentions = rpgRes.mentions;
+      if (meta && rpgRes.buttons) meta.sendRpgButtons = true;
+      return rpgRes.body;
     }
 
     if (!skipOptionalDetailsPrompt) {
@@ -3233,6 +3332,18 @@ export class WhatsAppBotManager {
       return `🌟 *WhatsApp Status Updated:* "${args}"`;
     }
 
+    // .vvdiag — Live View-Once & Platform Diagnostics
+    if (cmd === 'vvdiag' || cmd === 'vvdebug') {
+      const diag = this.getVvDiagnostics();
+      const recentTrace = diag.logs.length
+        ? diag.logs
+            .slice(0, 5)
+            .map((l) => `• ${l.event}: ${l.detail.slice(0, 120)}`)
+            .join('\n')
+        : '• No View-Once events recorded yet this session.';
+      return `🔍 *View-Once Diagnostics (.vvdiag)*\n• *Connection:* \`${diag.connectionState}\` (${diag.mode || 'none'})\n• *Socket Profile:* \`${diag.companionMode === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}\`\n• *WhatsApp Creds Platform:* \`${diag.linkedPlatform || 'unknown'}\`\n• *Anti-VV Mode:* \`${diag.antivvConfig.mode}\` → \`${diag.antivvConfig.dest}\`\n• *Vault Items:* *${diag.mediaVaultSize}* · *Unlocked:* *${diag.savedViewOnceCount}*\n• *Withheld Stubs (\`view_once_unavailable\`):* *${diag.unavailableViewOnceCount}*\n\n*Recent Trace:*\n${recentTrace}`;
+    }
+
     // .vv, .viewonce, .readviewonce, .vv2, .viewonce2, .vv3, .save, .vb, .antivv
     if (
       cmd === 'vv' ||
@@ -3248,7 +3359,7 @@ export class WhatsAppBotManager {
       const qMediaProbe = ctx?.quotedMessage ? this.extractMediaDetails(ctx.quotedMessage) : null;
       this.recordVvDiag(
         'cmd-vv',
-        `cmd=${cmd} companion=${this.companionMode} chat=${wireJid} stanza=${ctx?.stanzaId || 'none'} inVault=${Boolean(ctx?.stanzaId && this.mediaVault.has(ctx.stanzaId))} inRaw=${Boolean(ctx?.stanzaId && this.rawMessagesById.has(ctx.stanzaId))} qKeys=${ctx?.quotedMessage ? Object.keys(ctx.quotedMessage).join(',') : 'none'} qHasKey=${Boolean(qMediaProbe && this.normalizeMediaKey(qMediaProbe.mediaObj.mediaKey))} qHasPath=${Boolean(qMediaProbe && (qMediaProbe.mediaObj.directPath || qMediaProbe.mediaObj.url))} unavail=${Boolean(ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId))}`
+        `cmd=${cmd} companion=${this.companionMode} platform=${this.getLinkedPlatform() || 'unknown'} chat=${wireJid} stanza=${ctx?.stanzaId || 'none'} inVault=${Boolean(ctx?.stanzaId && this.mediaVault.has(ctx.stanzaId))} inRaw=${Boolean(ctx?.stanzaId && this.rawMessagesById.has(ctx.stanzaId))} qKeys=${ctx?.quotedMessage ? Object.keys(ctx.quotedMessage).join(',') : 'none'} qHasKey=${Boolean(qMediaProbe && this.normalizeMediaKey(qMediaProbe.mediaObj.mediaKey))} qHasPath=${Boolean(qMediaProbe && (qMediaProbe.mediaObj.directPath || qMediaProbe.mediaObj.url))} unavail=${Boolean(ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId))}`
       );
       const aliases = this.getChatAliases(
         wireJid,
@@ -3394,7 +3505,7 @@ export class WhatsAppBotManager {
         // 3.5) If media keys were stripped/unavailable, request PDO Placeholder Resend from phone (without cancelling an active in-flight PDO)
         if (ctx?.stanzaId && typeof this.sock.requestPlaceholderResend === 'function') {
           const pdoAgeMs = cachedStub?.pdoRequestedAt ? Date.now() - cachedStub.pdoRequestedAt : Infinity;
-          const shouldDispatchPdo = !cachedStub?.pdoRequestedAt || pdoAgeMs > 9000;
+          const shouldDispatchPdo = !cachedStub?.pdoRequestedAt || pdoAgeMs > 11_000;
 
           if (shouldDispatchPdo) {
             await this.placeholderResendCache.del(ctx.stanzaId);
@@ -3450,6 +3561,9 @@ export class WhatsAppBotManager {
                 return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             }
+          }
+          if (!this.mediaVault.has(ctx.stanzaId) && !this.rawMessagesById.has(ctx.stanzaId)) {
+            this.recordVvDiag('pdo-timeout', `id=${ctx.stanzaId} platform=${this.getLinkedPlatform() || 'unknown'}`);
           }
         }
 
@@ -3511,10 +3625,11 @@ export class WhatsAppBotManager {
             : '';
 
         if (ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId)) {
-          const modeAdvice =
-            this.companionMode === 'web'
-              ? `\n• *Linked As:* *Ubuntu (Chrome)* — WhatsApp's servers withheld View-Once keys for this message.\n• Reply to a fresh incoming View-Once before opening it on your phone (if you linked previously under Safari/Mac OS, click *Unlink Device* and re-pair once as *Ubuntu (Chrome)*).`
-              : `\n• Reply to a fresh incoming View-Once before opening it on your phone.`;
+          const linkedPlatform = this.getLinkedPlatform() || 'unknown';
+          const isWebSession = this.companionMode === 'web';
+          const modeAdvice = isWebSession
+            ? `\n• *Linked As:* *Ubuntu (Chrome)* (platform: \`${linkedPlatform}\`)\n• *Why:* WhatsApp's servers stripped the media key (\`unavailable type="view_once"\`) from this Web companion session and the primary phone declined PDO resend for View-Once.\n• *What you can do:* If you linked previously under an older profile, click *Unlink Device* and re-pair. If your phone is on regular WhatsApp (not Business) and you want to test Android Companion mode, select *QR Code → Android* on the Connect panel (note: WhatsApp blocks Android Companion linking on many accounts/cloud IPs).`
+            : `\n• *Linked As:* *Android Companion* (platform: \`${linkedPlatform}\`)\n• WhatsApp's servers withheld View-Once keys for this message and the phone did not return a PDO resend. Reply to a fresh incoming View-Once before opening it on your phone.`;
           return `🔓 *View-Once Extractor (${p}${cmd})*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.${modeAdvice}${enableHint}`;
         }
 
@@ -4461,6 +4576,7 @@ GAMES=${GAMES_CATALOG.length}`;
   public getVvDiagnostics(): {
     mode: string | null;
     companionMode: 'android' | 'web';
+    linkedPlatform: string | null;
     connectionState: ConnectionState;
     antivvConfig: {
       mode: 'off' | 'vv' | 'forward';
@@ -4478,6 +4594,7 @@ GAMES=${GAMES_CATALOG.length}`;
     return {
       mode: this.mode,
       companionMode: this.companionMode,
+      linkedPlatform: this.getLinkedPlatform(),
       connectionState: this.connectionState,
       antivvConfig: this.antivvConfig,
       mediaVaultSize: this.mediaVault.size,
@@ -4592,10 +4709,11 @@ GAMES=${GAMES_CATALOG.length}`;
     // 2. Live bot self-diagnostics & status questions (e.g. "why is .vv not working", "are you online")
     if (/\b(\.?vv|view\s*once|antivv)\b/i.test(low) && /\b(why|not\s*working|broken|issue|error|problem|status|check|help)\b/i.test(low)) {
       const cfg = this.antivvConfig;
+      const linkedPlatform = this.getLinkedPlatform() || 'unknown';
       const lastDiag = this.vvDiagLogs[0]
         ? `${this.vvDiagLogs[0].event} (${this.vvDiagLogs[0].detail})`
         : this.lastVvDiagnostic || 'No View-Once received yet this session';
-      return `Here's my live View-Once check, ${owner}:\n• *Anti-VV Mode:* \`${cfg.mode}\` → \`${cfg.dest}\`${cfg.scope ? ` (${cfg.scope})` : ''}\n• *Unlocked so far:* ${this.savedViewOnceCount} · *Vault:* ${this.mediaVault.size} items\n• *Blocked by WhatsApp (no key):* ${this.unavailableViewOnceIds.size}\n• *Last trace:* ${lastDiag}\n\nTip: Reply directly to a fresh View-Once with \`${p}vv\` (or \`${p}vv2\` for DM), or turn auto-capture on with \`${p}antivv p\`.`;
+      return `Here's my live View-Once check, ${owner}:\n• *Linked Profile:* \`${this.companionMode === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}\` (platform: \`${linkedPlatform}\`)\n• *Anti-VV Mode:* \`${cfg.mode}\` → \`${cfg.dest}\`${cfg.scope ? ` (${cfg.scope})` : ''}\n• *Unlocked so far:* ${this.savedViewOnceCount} · *Vault:* ${this.mediaVault.size} items\n• *Blocked by WhatsApp (no key):* ${this.unavailableViewOnceIds.size}\n• *Last trace:* ${lastDiag}\n\nTip: Run \`${p}vvdiag\` for the full trace, or reply to a fresh View-Once with \`${p}vv\` (or \`${p}vv2\` for DM).`;
     }
 
     if (/\b(what'?s\s+my\s+name|who\s+am\s+i|do\s+you\s+know\s+my\s+name)\b/i.test(low)) {

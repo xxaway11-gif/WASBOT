@@ -69,6 +69,7 @@ export interface WhatsAppPublicState {
   connectionState: ConnectionState;
   mode: 'qr' | 'phone' | null;
   companionMode?: 'android' | 'web';
+  linkedPlatform?: string | null;
   qrDataUrl: string | null;
   pairingCode: string | null;
   phoneNumber: string | null;
