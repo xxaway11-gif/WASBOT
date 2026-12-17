@@ -17,6 +17,27 @@ export interface PendingDetailRequest {
   expiresAt: number;
 }
 
+export interface ParsedWebTask {
+  rawTask: string;
+  inputs: string[];
+  steps: string[];
+  keywords: string[];
+}
+
+export interface ExtractedFormField {
+  tag: 'input' | 'textarea' | 'select' | 'button';
+  name: string;
+  type: string;
+  placeholder: string;
+}
+
+export interface ExtractedForm {
+  action: string;
+  method: 'GET' | 'POST';
+  fields: ExtractedFormField[];
+  submitLabels: string[];
+}
+
 function isPrivateIpAddress(ip: string): boolean {
   const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
   if (clean === '::1' || clean === '::' || clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) {
@@ -60,7 +81,7 @@ export function normalizeUserUrl(raw: string): string {
   return `https://${s}`;
 }
 
-async function validateSafeExternalUrl(rawUrl: string): Promise<URL> {
+export async function validateSafeExternalUrl(rawUrl: string): Promise<URL> {
   const parsed = new URL(normalizeUserUrl(rawUrl));
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Only HTTP and HTTPS web addresses are supported.');
@@ -97,6 +118,68 @@ async function validateSafeExternalUrl(rawUrl: string): Promise<URL> {
   return parsed;
 }
 
+export function parseWebTaskInstruction(rawTask: string): ParsedWebTask {
+  const cleaned = rawTask.trim();
+  const inputs: string[] = [];
+  const pushInput = (val: string) => {
+    const t = val.trim();
+    if (t && !inputs.includes(t)) inputs.push(t);
+  };
+
+  // Extract parenthesized parameters: (example1), (example2)
+  const parenRe = /\(([^()]{1,220})\)/g;
+  let pm: RegExpExecArray | null;
+  while ((pm = parenRe.exec(cleaned)) !== null) {
+    pushInput(pm[1]);
+  }
+
+  // Extract quoted parameters: "example" or 'example'
+  const quoteRe = /["']([^"']{1,220})["']/g;
+  let qm: RegExpExecArray | null;
+  while ((qm = quoteRe.exec(cleaned)) !== null) {
+    pushInput(qm[1]);
+  }
+
+  // Also capture unquoted "use A and B to ..." if no parens/quotes covered them
+  if (inputs.length === 0) {
+    const useClause = cleaned.match(/\b(?:use|using|with|enter|input|pass|try)\s+(.+?)(?=\s+(?:to|and\s+do|then|for|on)\b|$)/i);
+    if (useClause?.[1]) {
+      for (const piece of useClause[1].split(/\s*(?:,|&|\band\b)\s*/i)) {
+        const cleanPiece = piece.replace(/^[(["']|[)\].,;"']$/g, '').trim();
+        if (cleanPiece && cleanPiece.length <= 120 && !/^(?:do|this|that|it|them)$/i.test(cleanPiece)) {
+          pushInput(cleanPiece);
+        }
+      }
+    }
+  }
+
+  // Extract ordered steps from "to do X and do Y" or "then ..."
+  const stepSource = cleaned
+    .replace(/^(?:please\s+)?(?:use|using|with)\s+(?:\([^)]+\)|"[^"]+"|[^\n]+?)\s+(?:to\b|and\s+then\b)/i, '')
+    .trim();
+  const rawSteps = stepSource
+    .split(/\s*(?:;|->|\bthen\b|\band\s+(?:also\s+)?(?:do|find|get|check|list|compare|show|summarize|extract|fill|submit|search|tell|give)\b)\s*/i)
+    .map((s) => s.replace(/^to\s+/i, '').trim())
+    .filter((s) => s.length >= 3);
+
+  const steps = rawSteps.length > 0 ? rawSteps.slice(0, 6) : cleaned ? [cleaned] : [];
+
+  const stopWords = new Set([
+    'use', 'using', 'with', 'and', 'then', 'the', 'this', 'that', 'for', 'from', 'into',
+    'onto', 'about', 'what', 'when', 'where', 'which', 'how', 'can', 'you', 'please',
+    'link', 'page', 'site', 'website', 'browse', 'open', 'visit', 'check', 'find', 'get',
+    'give', 'tell', 'show', 'make', 'perform', 'task', 'some', 'more', 'example',
+  ]);
+  const kwRaw = `${cleaned} ${inputs.join(' ')}`
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !stopWords.has(w));
+  const keywords = Array.from(new Set(kwRaw)).slice(0, 14);
+
+  return { rawTask: cleaned, inputs, steps, keywords };
+}
+
 async function readResponseWithCap(res: Response, capBytes = MAX_FETCH_BYTES): Promise<string> {
   if (!res.body) return '';
   const reader = res.body.getReader();
@@ -119,7 +202,7 @@ async function readResponseWithCap(res: Response, capBytes = MAX_FETCH_BYTES): P
   return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf-8');
 }
 
-async function safeFetchText(
+export async function safeFetchText(
   rawUrl: string,
   headers: Record<string, string> = {}
 ): Promise<{ finalUrl: string; contentType: string; status: number; body: string }> {
@@ -180,6 +263,60 @@ function stripTags(html: string): string {
     .trim();
 }
 
+function getAttr(tagHtml: string, attrName: string): string {
+  const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+  const m = tagHtml.match(re);
+  return decodeHtmlEntities((m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim());
+}
+
+function extractFormsFromHtml(html: string, pageUrl: string): ExtractedForm[] {
+  const forms: ExtractedForm[] = [];
+  const formRe = /<form([^>]*)>([\s\S]*?)<\/form>/gi;
+  let fm: RegExpExecArray | null;
+  while ((fm = formRe.exec(html)) !== null && forms.length < 6) {
+    const attrs = fm[1] || '';
+    const inner = fm[2] || '';
+    const rawAction = getAttr(attrs, 'action') || pageUrl;
+    let action = pageUrl;
+    try {
+      action = new URL(rawAction, pageUrl).toString();
+    } catch {
+      action = pageUrl;
+    }
+    const methodRaw = getAttr(attrs, 'method').toUpperCase();
+    const method: 'GET' | 'POST' = methodRaw === 'POST' ? 'POST' : 'GET';
+
+    const fields: ExtractedFormField[] = [];
+    const submitLabels: string[] = [];
+
+    const inputRe = /<(input|textarea|select|button)([^>]*)(?:>([\s\S]*?)<\/\1>|\/?>)/gi;
+    let im: RegExpExecArray | null;
+    while ((im = inputRe.exec(inner)) !== null && fields.length < 14) {
+      const tag = im[1].toLowerCase() as ExtractedFormField['tag'];
+      const fAttrs = im[2] || '';
+      const fBody = im[3] || '';
+      const fType = (getAttr(fAttrs, 'type') || (tag === 'textarea' ? 'textarea' : tag === 'select' ? 'select' : 'text')).toLowerCase();
+      const fName = getAttr(fAttrs, 'name') || getAttr(fAttrs, 'id');
+      const placeholder = getAttr(fAttrs, 'placeholder') || getAttr(fAttrs, 'aria-label');
+
+      if (tag === 'button' || fType === 'submit') {
+        const lbl = stripTags(fBody) || getAttr(fAttrs, 'value') || 'Submit';
+        if (lbl && !submitLabels.includes(lbl)) submitLabels.push(lbl.slice(0, 40));
+        continue;
+      }
+      if (fType === 'hidden') continue;
+      if (fName || placeholder) {
+        fields.push({ tag, name: fName || placeholder, type: fType, placeholder });
+      }
+    }
+
+    if (fields.length > 0 || submitLabels.length > 0) {
+      forms.push({ action, method, fields, submitLabels });
+    }
+  }
+  return forms;
+}
+
 function extractReadablePage(html: string, pageUrl: string): {
   title: string;
   description: string;
@@ -187,6 +324,8 @@ function extractReadablePage(html: string, pageUrl: string): {
   headings: string[];
   excerpt: string;
   links: Array<{ text: string; url: string }>;
+  forms: ExtractedForm[];
+  textLines: string[];
 } {
   const ogTitleMatch =
     html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i) ||
@@ -219,9 +358,9 @@ function extractReadablePage(html: string, pageUrl: string): {
   const headings: string[] = [];
   const headingRegex = /<(?:h1|h2|h3)[^>]*>([\s\S]*?)<\/(?:h1|h2|h3)>/gi;
   let hm: RegExpExecArray | null;
-  while ((hm = headingRegex.exec(html)) !== null && headings.length < 6) {
+  while ((hm = headingRegex.exec(html)) !== null && headings.length < 8) {
     const clean = stripTags(hm[1]);
-    if (clean.length >= 4 && !headings.includes(clean)) {
+    if (clean.length >= 3 && !headings.includes(clean)) {
       headings.push(clean.slice(0, 100));
     }
   }
@@ -229,13 +368,13 @@ function extractReadablePage(html: string, pageUrl: string): {
   const links: Array<{ text: string; url: string }> = [];
   const linkRegex = /<a[^>]+href=["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let lm: RegExpExecArray | null;
-  while ((lm = linkRegex.exec(html)) !== null && links.length < 5) {
+  while ((lm = linkRegex.exec(html)) !== null && links.length < 14) {
     const href = lm[1].trim();
-    const label = stripTags(lm[2]).slice(0, 60);
-    if (!href || /^javascript:/i.test(href) || label.length < 3) continue;
+    const label = stripTags(lm[2]).slice(0, 70);
+    if (!href || /^javascript:|^mailto:|^tel:/i.test(href) || label.length < 2) continue;
     try {
       const abs = new URL(href, pageUrl).toString();
-      if (!links.some((l) => l.url === abs)) {
+      if (/^https?:\/\//i.test(abs) && !links.some((l) => l.url === abs)) {
         links.push({ text: label, url: abs });
       }
     } catch {
@@ -243,28 +382,88 @@ function extractReadablePage(html: string, pageUrl: string): {
     }
   }
 
+  const forms = extractFormsFromHtml(html, pageUrl);
+
   const cleanedHtml = html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
-    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
-    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ');
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ');
 
-  const textBlocks: string[] = [];
-  const pRegex = /<(?:p|li|article|section)[^>]*>([\s\S]*?)<\/(?:p|li|article|section)>/gi;
+  const textLines: string[] = [];
+  const pRegex = /<(?:p|li|article|section|td|th|dd|dt|label)[^>]*>([\s\S]*?)<\/(?:p|li|article|section|td|th|dd|dt|label)>/gi;
   let pm: RegExpExecArray | null;
-  while ((pm = pRegex.exec(cleanedHtml)) !== null && textBlocks.join(' ').length < 2400) {
+  while ((pm = pRegex.exec(cleanedHtml)) !== null && textLines.join(' ').length < 3200) {
     const line = stripTags(pm[1]);
-    if (line.length >= 25 && !textBlocks.includes(line)) {
-      textBlocks.push(line);
+    if (line.length >= 16 && !textLines.includes(line)) {
+      textLines.push(line);
     }
   }
 
-  const fallbackBody = stripTags(cleanedHtml).slice(0, 1800);
-  const excerpt = (textBlocks.length > 0 ? textBlocks.join('\n• ') : fallbackBody).slice(0, 1800);
+  const fallbackBody = stripTags(cleanedHtml).slice(0, 2000);
+  const excerpt = (textLines.length > 0 ? textLines.join('\n• ') : fallbackBody).slice(0, 2200);
 
-  return { title, description, ogImage, headings, excerpt, links };
+  return { title, description, ogImage, headings, excerpt, links, forms, textLines };
+}
+
+function mapInputsToForms(forms: ExtractedForm[], inputs: string[]): string[] {
+  if (forms.length === 0 || inputs.length === 0) return [];
+  const notes: string[] = [];
+  for (const form of forms.slice(0, 2)) {
+    const fillable = form.fields.filter((f) => f.tag !== 'button' && f.type !== 'submit' && f.type !== 'checkbox' && f.type !== 'radio');
+    if (fillable.length === 0) continue;
+    const mappings = fillable.slice(0, inputs.length).map((field, idx) => {
+      const val = inputs[idx] || '';
+      const masked = /pass|secret|token/i.test(`${field.type} ${field.name} ${field.placeholder}`)
+        ? `${val.slice(0, 2)}${'*'.repeat(Math.max(2, Math.min(6, val.length - 2)))}`
+        : val;
+      return `${field.name} (${field.type}) <- "${masked}"`;
+    });
+    notes.push(
+      `• ${form.method} ${form.action}: ${mappings.join(' · ')}${form.method === 'POST' ? ' (authenticated/POST submission requires user session confirmation)' : ''}`
+    );
+  }
+  return notes;
+}
+
+async function runSafeGetFormLookup(
+  forms: ExtractedForm[],
+  inputs: string[],
+  pageHost: string
+): Promise<{ queryUrl: string; title: string; excerpt: string } | null> {
+  if (inputs.length === 0) return null;
+  const getForm = forms.find(
+    (f) =>
+      f.method === 'GET' &&
+      f.fields.some((fld) => ['search', 'text', 'email', 'url', 'tel', 'number'].includes(fld.type))
+  );
+  if (!getForm) return null;
+
+  try {
+    const target = new URL(getForm.action);
+    if (target.hostname.replace(/^www\./i, '') !== pageHost.replace(/^www\./i, '')) {
+      return null;
+    }
+    const textFields = getForm.fields.filter((fld) =>
+      ['search', 'text', 'email', 'url', 'tel', 'number', 'select', 'textarea'].includes(fld.type)
+    );
+    textFields.slice(0, inputs.length).forEach((fld, idx) => {
+      if (fld.name && inputs[idx]) {
+        target.searchParams.set(fld.name, inputs[idx]);
+      }
+    });
+    const res = await safeFetchText(target.toString());
+    if (res.status < 400 && (res.contentType.includes('text/html') || res.contentType.includes('json') || res.contentType.includes('text/plain'))) {
+      if (res.contentType.includes('html')) {
+        const parsed = extractReadablePage(res.body, res.finalUrl);
+        return { queryUrl: res.finalUrl, title: parsed.title, excerpt: parsed.excerpt.slice(0, 900) };
+      }
+      return { queryUrl: res.finalUrl, title: 'Search Response', excerpt: res.body.slice(0, 900) };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 async function openLinkWithGeminiFallback(url: string, focusDetails?: string): Promise<string | null> {
@@ -274,10 +473,13 @@ async function openLinkWithGeminiFallback(url: string, focusDetails?: string): P
   try {
     const normalized = normalizeUserUrl(url);
     const focus = (focusDetails || '').trim();
+    const task = focus ? parseWebTaskInstruction(focus) : null;
     const aiRes = await askGemini(
       `Open and read this exact webpage link: ${normalized}\n${
-        focus
-          ? `Specifically answer/summarize: "${focus}".`
+        task
+          ? `User task to execute on this page: "${task.rawTask}".\nSupplied inputs: ${
+              task.inputs.length ? task.inputs.map((x) => `(${x})`).join(', ') : 'none'
+            }\nRequested steps:\n${task.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}\nUse the page contents and URL context to fulfill all possible steps cleanly for WhatsApp, and note clearly if any step requires signing in or submitting a private POST form.`
           : 'Summarize what this link is about, key points, main links/facts, and any useful details cleanly for WhatsApp.'
       }`,
       {
@@ -320,7 +522,7 @@ async function fetchViaJinaReader(
     const mdLinkRe = /(!)?\[([^\]]{2,60})\]\((https?:\/\/[^\s)]+)\)/g;
     let m: RegExpExecArray | null;
     while ((m = mdLinkRe.exec(rawContent)) !== null && links.length < 5) {
-      if (m[1]) continue; // skip markdown image embeds ![alt](url)
+      if (m[1]) continue;
       const label = m[2].replace(/\s+/g, ' ').trim();
       const url = m[3].trim();
       if (label && url && !links.some((l) => l.url === url)) {
@@ -378,6 +580,13 @@ async function openBlockedLinkFallback(
       ? jina.title
       : hostname;
     const sections: string[] = [`🌐 *${displayTitle}*`, `🔗 ${normalizedUrl}`];
+    if (focusDetails?.trim()) {
+      const task = parseWebTaskInstruction(focusDetails);
+      sections.push(`\n*Requested Task:* ${task.rawTask}`);
+      if (task.inputs.length > 0) {
+        sections.push(`*Supplied Inputs:* ${task.inputs.map((i) => `(${i})`).join(', ')}`);
+      }
+    }
 
     if (ddg.abstract) {
       sections.push(`\n*Site Overview:* ${ddg.abstract.slice(0, 500)}`);
@@ -420,11 +629,27 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
       return `🌐 *Browser (${page.status}):* Could not open \`${page.finalUrl}\` (HTTP ${page.status}).`;
     }
 
+    const focus = (focusDetails || '').trim();
+    const task = focus ? parseWebTaskInstruction(focus) : null;
+
     if (
       page.contentType.includes('application/json') ||
       page.contentType.includes('text/plain') ||
       page.contentType.includes('xml')
     ) {
+      if (task && (process.env.GEMINI_API_KEY || '').trim()) {
+        try {
+          const aiData = await askGemini(
+            `Analyze this fetched API/data response from ${page.finalUrl} and complete this task: "${task.rawTask}" using inputs [${task.inputs.join(', ')}].\nData:\n${page.body.slice(0, 3000)}`,
+            { timeoutMs: 8500 }
+          );
+          if (aiData.model !== 'wasbot-offline-smart-brain') {
+            return `🌐 *Browser Task Completed*\n🔗 ${page.finalUrl}\n\n${aiData.text}`;
+          }
+        } catch {
+          // Fall through to structured preview
+        }
+      }
       const preview = page.body.trim().slice(0, 1200);
       return `🌐 *Browser View:* \`${page.finalUrl}\`\n\n\`\`\`\n${preview}${page.body.length > 1200 ? '\n...' : ''}\n\`\`\``;
     }
@@ -440,30 +665,181 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
     }
 
     const parsed = extractReadablePage(page.body, page.finalUrl);
-    const focus = (focusDetails || '').trim();
     const looksBlockedOrEmpty =
       BLOCKED_PAGE_PATTERN.test(`${parsed.title} ${parsed.description} ${parsed.excerpt.slice(0, 300)}`) ||
-      (!parsed.description && parsed.excerpt.trim().length < 60 && parsed.headings.length === 0);
+      (!parsed.description && parsed.excerpt.trim().length < 60 && parsed.headings.length === 0 && parsed.forms.length === 0);
 
     if (looksBlockedOrEmpty) {
       const fallback = await openBlockedLinkFallback(page.finalUrl, focusDetails);
       if (fallback) return fallback;
     }
 
-    if (focus && (process.env.GEMINI_API_KEY || '').trim()) {
-      try {
-        const aiSummary = await askGemini(
-          `Summarize the webpage below specifically focusing on: "${focus}".\nTitle: ${parsed.title}\nURL: ${page.finalUrl}\nDescription: ${parsed.description}\nContent:\n${parsed.excerpt.slice(0, 2200)}`,
-          { timeoutMs: 8500, useUrlContext: true }
+    // If the user gave a task, inspect relevant same-origin sub-pages & safe GET forms too!
+    const subPages: Array<{ url: string; title: string; excerpt: string; forms: ExtractedForm[] }> = [];
+    let getFormLookup: { queryUrl: string; title: string; excerpt: string } | null = null;
+
+    if (task) {
+      const pageOriginHost = new URL(page.finalUrl).hostname.replace(/^www\./i, '');
+      const scoredLinks = parsed.links
+        .filter((l) => {
+          try {
+            return new URL(l.url).hostname.replace(/^www\./i, '') === pageOriginHost && l.url !== page.finalUrl;
+          } catch {
+            return false;
+          }
+        })
+        .map((l) => {
+          const hay = `${l.text} ${l.url}`.toLowerCase();
+          const score = task.keywords.reduce((acc, kw) => acc + (hay.includes(kw) ? 1 : 0), 0);
+          return { ...l, score };
+        })
+        .filter((l) => l.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 2);
+
+      if (scoredLinks.length > 0) {
+        const fetchedSubs = await Promise.all(
+          scoredLinks.map(async (sub) => {
+            try {
+              const subRes = await safeFetchText(sub.url);
+              if (subRes.status < 400 && subRes.contentType.includes('html')) {
+                const subParsed = extractReadablePage(subRes.body, subRes.finalUrl);
+                return {
+                  url: subRes.finalUrl,
+                  title: subParsed.title,
+                  excerpt: subParsed.excerpt.slice(0, 850),
+                  forms: subParsed.forms,
+                };
+              }
+            } catch {
+              // ignore subpage error
+            }
+            return null;
+          })
         );
-        const topLinks = parsed.links
-          .slice(0, 3)
-          .map((l) => `• ${l.text}: ${l.url}`)
-          .join('\n');
-        return `🌐 *${parsed.title}*\n🔗 ${page.finalUrl}\n\n${aiSummary.text}${topLinks ? `\n\n*Key Links:*\n${topLinks}` : ''}`;
-      } catch {
-        // Fall back to structured extraction below
+        for (const item of fetchedSubs) {
+          if (item) subPages.push(item);
+        }
       }
+
+      const allForms = [...parsed.forms, ...subPages.flatMap((s) => s.forms)];
+      if (task.inputs.length > 0 && allForms.length > 0) {
+        getFormLookup = await runSafeGetFormLookup(allForms, task.inputs, pageOriginHost);
+      }
+
+      const allFormsCombined = [...parsed.forms, ...subPages.flatMap((s) => s.forms)];
+      const fieldMappings = mapInputsToForms(allFormsCombined, task.inputs);
+
+      if ((process.env.GEMINI_API_KEY || '').trim()) {
+        try {
+          const formSummary = allFormsCombined
+            .slice(0, 3)
+            .map(
+              (f, idx) =>
+                `Form #${idx + 1} (${f.method} ${f.action}): fields=[${f.fields
+                  .map((fld) => `${fld.name}:${fld.type}`)
+                  .join(', ')}] buttons=[${f.submitLabels.join(', ')}]`
+            )
+            .join('\n');
+          const subSummary = subPages
+            .map((s) => `Subpage: ${s.title} (${s.url})\n${s.excerpt}`)
+            .join('\n---\n');
+
+          const aiSummary = await askGemini(
+            `You are WASBOT Web Task Agent. The user asked to browse ${page.finalUrl} and perform a task.
+User Task: "${task.rawTask}"
+Extracted Inputs: ${task.inputs.length ? task.inputs.map((i, idx) => `[#${idx + 1}] "${i}"`).join(', ') : 'none'}
+Requested Steps:
+${task.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}
+
+Live Page (${parsed.title} - ${page.finalUrl}):
+Description: ${parsed.description}
+Headings: ${parsed.headings.join(' | ')}
+Content:
+${parsed.excerpt.slice(0, 2200)}
+${formSummary ? `\nDetected Interactive Forms:\n${formSummary}` : ''}
+${fieldMappings.length ? `\nAuto-Mapped Inputs:\n${fieldMappings.join('\n')}` : ''}
+${subSummary ? `\nRelevant Subpages Checked:\n${subSummary}` : ''}
+${getFormLookup ? `\nLive GET Query Executed (${getFormLookup.queryUrl}):\n${getFormLookup.excerpt}` : ''}
+
+Respond cleanly in WhatsApp format:
+1. Show which URL (+ subpages / GET query if any) was inspected and confirm the exact inputs & steps understood.
+2. Perform/answer every information, comparison, calculation, lookup, extraction, or drafting step directly using the live data and user's inputs.
+3. If the task requires submitting a POST form or logging into a private account, clearly list the exact target form fields mapped to their inputs and explain that authenticated browser POST actions must be confirmed directly on the site (never invent login success).`,
+            { timeoutMs: 9500, useUrlContext: true }
+          );
+          if (aiSummary.model !== 'wasbot-offline-smart-brain') {
+            const topLinks = parsed.links
+              .slice(0, 3)
+              .map((l) => `• ${l.text}: ${l.url}`)
+              .join('\n');
+            return `🌐 *${parsed.title}*\n🔗 ${page.finalUrl}\n\n${aiSummary.text}${topLinks ? `\n\n*Key Links:*\n${topLinks}` : ''}`;
+          }
+        } catch {
+          // Fall through to structured offline task execution below
+        }
+      }
+
+      // Deterministic Structured Web Task Executor (works 100% without Gemini key)
+      const taskSections: string[] = [`🌐 *Web Task Report — ${parsed.title}*`, `🔗 ${page.finalUrl}`];
+      taskSections.push(
+        `\n*Understood Task:*\n• *Steps:* ${task.steps.map((s, i) => `${i + 1}) ${s}`).join(' · ')}${
+          task.inputs.length > 0 ? `\n• *Inputs:* ${task.inputs.map((inp) => `(${inp})`).join(', ')}` : ''
+        }`
+      );
+
+      if (getFormLookup) {
+        taskSections.push(
+          `\n*Live Search/Query Executed:*\n🔗 ${getFormLookup.queryUrl}\n${getFormLookup.excerpt.slice(0, 700)}`
+        );
+      }
+
+      if (fieldMappings.length > 0) {
+        taskSections.push(`\n*Matched Page Forms & Inputs:*\n${fieldMappings.join('\n')}`);
+      } else if (allFormsCombined.length > 0) {
+        const briefForms = allFormsCombined
+          .slice(0, 2)
+          .map(
+            (f) =>
+              `• ${f.method} ${f.action} → fields: ${f.fields.map((fld) => fld.name).join(', ') || f.submitLabels.join(', ')}`
+          );
+        taskSections.push(`\n*Interactive Forms Detected:*\n${briefForms.join('\n')}`);
+      }
+
+      const relevantLines = parsed.textLines.filter((line) => {
+        const low = line.toLowerCase();
+        return [...task.keywords, ...task.inputs.map((i) => i.toLowerCase())].some(
+          (kw) => kw.length >= 2 && low.includes(kw)
+        );
+      });
+      if (relevantLines.length > 0) {
+        taskSections.push(
+          `\n*Extracted Matches on Page:*\n${relevantLines
+            .slice(0, 6)
+            .map((l) => `• ${l.slice(0, 220)}`)
+            .join('\n')}`
+        );
+      } else if (parsed.description || parsed.excerpt) {
+        taskSections.push(`\n*Page Summary:*\n${parsed.description || parsed.excerpt.slice(0, 600)}`);
+      }
+
+      if (subPages.length > 0) {
+        taskSections.push(
+          `\n*Sub-Pages Checked:*\n${subPages
+            .map((s) => `• *${s.title}* (${s.url})\n  ${s.excerpt.slice(0, 260)}`)
+            .join('\n')}`
+        );
+      }
+
+      if (parsed.links.length > 0) {
+        taskSections.push(
+          `\n*Relevant Links:*\n${parsed.links
+            .slice(0, 4)
+            .map((l) => `• ${l.text}: ${l.url}`)
+            .join('\n')}`
+        );
+      }
+      return taskSections.join('\n');
     }
 
     const sections: string[] = [`🌐 *${parsed.title}*`, `🔗 ${page.finalUrl}`];
@@ -473,13 +849,21 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
     if (parsed.headings.length > 0) {
       sections.push(`\n*Key Sections:*\n${parsed.headings.slice(0, 4).map((h) => `• ${h}`).join('\n')}`);
     }
+    if (parsed.forms.length > 0) {
+      sections.push(
+        `\n*Detected Forms:*\n${parsed.forms
+          .slice(0, 2)
+          .map((f) => `• ${f.method} (${f.fields.map((fld) => fld.name).join(', ') || 'action'})`)
+          .join('\n')}`
+      );
+    }
     if (parsed.excerpt) {
       sections.push(`\n*Page Content:*\n${parsed.excerpt.slice(0, 850)}${parsed.excerpt.length > 850 ? '...' : ''}`);
     }
     if (parsed.links.length > 0) {
       sections.push(`\n*Links on Page:*\n${parsed.links.slice(0, 4).map((l) => `• ${l.text}: ${l.url}`).join('\n')}`);
     }
-    sections.push(`\n_Tip: Reply with \`.browse ${page.finalUrl} <question>\` or \`.dl ${page.finalUrl}\` for media!_`);
+    sections.push(`\n_Tip: Reply with \`.browse ${page.finalUrl} use (input1) and (input2) to ...\` for web tasks!_`);
     return sections.join('\n');
   } catch (err) {
     const fallback = await openBlockedLinkFallback(rawUrl, focusDetails);
@@ -613,7 +997,6 @@ export async function browserSearch(query: string, optionalDetails?: string): Pr
     return lines.join('\n');
   }
 
-  // Fallback to Wikipedia search if DDG returned zero results
   const wikiFallback = await fetchLiveWiki(effectiveQuery, true);
   if (wikiFallback) return wikiFallback;
 
@@ -824,7 +1207,7 @@ export function buildOptionalDetailRequest(
       baseArgs: '',
       defaultArgs: 'https://news.ycombinator.com',
       question:
-        `🌐 *Web Browser Ready*\nWhat website link or topic would you like me to open?\n_(Optional: also mention what you want summarized, e.g. prices or main points — or reply *skip* to browse top tech news.)_`,
+        `🌐 *Web Browser Ready*\nWhat website link or task would you like me to open?\n_(Example: \`.example.com use (input1) and (input2) to check prices\` — or reply *skip* for top tech news.)_`,
     };
   }
 

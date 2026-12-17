@@ -153,4 +153,33 @@ export interface MultiplayerRoomPublic {
   customGame?: GameDefinition;
 }
 
-export type ActiveTab = 'overview' | 'connect' | 'games' | 'gemini' | 'keepalive';
+export type BotTemplateType = 'levanter' | 'wasbot' | 'custom';
+
+export interface FleetBotPublicState {
+  id: string;
+  name: string;
+  template: BotTemplateType;
+  connectionState: ConnectionState;
+  mode: 'qr' | 'phone' | null;
+  companionMode: CompanionMode;
+  linkedPlatform: string | null;
+  qrDataUrl: string | null;
+  pairingCode: string | null;
+  phoneNumber: string | null;
+  userJid: string | null;
+  userName: string | null;
+  lastError: string | null;
+  prefix: string;
+  botMode: 'public' | 'private';
+  geminiAutoReply: boolean;
+  geminiSystemPrompt: string;
+  autoStart: boolean;
+  sessionAvailable: boolean;
+  sessionPreview: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  logs: BotLogEntry[];
+}
+
+export type ActiveTab = 'overview' | 'connect' | 'deploy' | 'games' | 'gemini' | 'keepalive';

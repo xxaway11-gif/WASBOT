@@ -187,7 +187,7 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'trt', 'joke', 'fact', 'quote', 'flip', 'dice', '8ball', 'calc', 'c', 'qr', 'pass',
   'uuid', 'vars', 'b64', 'c2f', 'todo', 'note', 'budget', 'poll', 'tagall', 'hidetag', 'tag',
   'everyone', 'antilink', 'fancy', 'weather', 'wiki', 'afk', 'block', 'unblock', 'broadcast',
-  'forward', 'getjids', 'setabout', 'setstatus', 'vv', 'vb', 'vv2', 'vv3', 'vvdiag', 'readviewonce', 'viewonce2', 'antivv', 'antivvoicenote', 'antivvideo',
+  'forward', 'getjids', 'setabout', 'setstatus', 'vv', 'unlock', 'vvunlock', 'unviewonce', 'reveal', 'vb', 'vv2', 'vv3', 'vvdiag', 'readviewonce', 'viewonce2', 'antivv', 'antivvoicenote', 'antivvideo',
   'antiviewdelettext', 'viewdelettext', 'restoredelettext', 'antirestordeletedchat', 'antirestoredeletedchat',
   'antirestordeletedvoicenote', 'antirestoredeletedvoicenote', 'antirestordeletedvideo', 'antirestoredeletedvideo',
   'antirestordeletedchatsticker', 'antirestoredeletedchatsticker', 'antirestoredeletedsticker',
@@ -235,7 +235,103 @@ export interface SavedMediaRecord {
   savedAt: string;
 }
 
+export interface BotInstanceConfig {
+  instanceId?: string;
+  label?: string;
+  authDir?: string;
+  mediaDir?: string;
+  isPrimary?: boolean;
+  defaultPrefix?: string;
+  defaultBotMode?: 'public' | 'private';
+  defaultCompanionMode?: CompanionMode;
+  defaultSystemPrompt?: string;
+}
+
+export function parsePortableSessionPayload(rawSessionId: string): {
+  credsJson: string;
+  extraFiles: Record<string, string>;
+} {
+  const cleaned = rawSessionId.trim().replace(/\s+/g, '');
+  if (!cleaned) {
+    throw new Error('Session ID cannot be empty.');
+  }
+
+  let candidateStr = cleaned;
+  const knownPrefixes = ['WASBOT2~', 'WASBOT~', 'LEVANTER~', 'ASENA~', 'BAILEYS~'];
+  for (const pfx of knownPrefixes) {
+    if (candidateStr.toUpperCase().startsWith(pfx)) {
+      candidateStr = candidateStr.slice(pfx.length);
+      break;
+    }
+  }
+  if (/^levanter[_:-]/i.test(candidateStr)) {
+    candidateStr = candidateStr.replace(/^levanter[_:-]/i, '');
+  }
+
+  let decodedText = '';
+  if (candidateStr.startsWith('{')) {
+    decodedText = candidateStr;
+  } else {
+    const buf = Buffer.from(candidateStr, 'base64');
+    if (buf.length === 0) {
+      throw new Error('Invalid Session ID encoding.');
+    }
+    try {
+      decodedText =
+        buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b
+          ? zlib.gunzipSync(buf).toString('utf-8')
+          : buf.toString('utf-8');
+    } catch {
+      throw new Error(
+        'Invalid Session ID payload. Expected WASBOT2~..., WASBOT~..., LEVANTER~..., levanter_..., or base64 creds JSON.'
+      );
+    }
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(decodedText) as Record<string, unknown>;
+  } catch {
+    throw new Error('Session ID did not decode to valid WhatsApp credentials JSON.');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Decoded Session ID must be a credentials object.');
+  }
+
+  const extraFiles: Record<string, string> = {};
+  let credsObj: Record<string, unknown> = parsed;
+
+  // Support multi-file Levanter/Baileys session bundles ({ creds: {...}, keys: { 'filename.json': ... } })
+  if (
+    parsed.creds &&
+    typeof parsed.creds === 'object' &&
+    !Array.isArray(parsed.creds)
+  ) {
+    credsObj = parsed.creds as Record<string, unknown>;
+    if (parsed.keys && typeof parsed.keys === 'object' && !Array.isArray(parsed.keys)) {
+      for (const [kName, kVal] of Object.entries(parsed.keys as Record<string, unknown>)) {
+        const safeName = kName.replace(/[^a-zA-Z0-9._-]/g, '');
+        if (!safeName || safeName === 'creds.json' || safeName.startsWith('.')) continue;
+        const fileName = safeName.endsWith('.json') ? safeName : `${safeName}.json`;
+        extraFiles[fileName] = typeof kVal === 'string' ? kVal : JSON.stringify(kVal);
+      }
+    }
+  }
+
+  if (!('noiseKey' in credsObj) && !('signedIdentityKey' in credsObj) && !('me' in credsObj)) {
+    throw new Error('Decoded JSON is missing WhatsApp authentication keys (creds.json).');
+  }
+
+  return {
+    credsJson: JSON.stringify(credsObj),
+    extraFiles,
+  };
+}
+
 export class WhatsAppBotManager {
+  private instanceLabel = 'WASBOT.io';
+  private isPrimaryInstance = true;
   private authDir: string;
   private mediaDir: string;
   private sock: WASocket | null = null;
@@ -411,7 +507,7 @@ export class WhatsAppBotManager {
     return Number.isFinite(n) && n > 0 ? n : Math.floor(Date.now() / 1000);
   }
 
-  private isSelfChatJid(activeSock: WASocket, chatId: string): boolean {
+  private isSelfChatJid(activeSock: WASocket, chatId: string, altJid?: string | null): boolean {
     const selfSet = new Set<string>();
     const pushSelf = (jid?: string | null) => {
       if (!jid) return;
@@ -425,7 +521,7 @@ export class WhatsAppBotManager {
     pushSelf(this.getSelfJid());
     pushSelf(activeSock.user?.id);
     pushSelf((activeSock.user as { lid?: string } | undefined)?.lid);
-    return this.getChatAliases(chatId).some((a) => selfSet.has(a));
+    return this.getChatAliases(chatId, altJid).some((a) => selfSet.has(a));
   }
 
   private isOwnMessageKey(key?: WAMessage['key'] | null): boolean {
@@ -693,12 +789,28 @@ export class WhatsAppBotManager {
 
   constructor(
     onBroadcast: (state: WhatsAppPublicState) => void,
-    onMultiplayerUpdate?: (room: MultiplayerRoomPublic) => void
+    onMultiplayerUpdate?: (room: MultiplayerRoomPublic) => void,
+    instanceConfig?: BotInstanceConfig
   ) {
     this.onBroadcast = onBroadcast;
     this.onMultiplayerUpdate = onMultiplayerUpdate;
-    this.prefix = (process.env.BOT_PREFIX || '.').trim() || '.';
-    const customAuthDir = (process.env.WA_AUTH_DIR || '').trim();
+    this.isPrimaryInstance = instanceConfig?.isPrimary !== false;
+    this.instanceLabel = (instanceConfig?.label || '').trim() || 'WASBOT.io';
+    this.prefix = (instanceConfig?.defaultPrefix || process.env.BOT_PREFIX || '.').trim() || '.';
+    if (instanceConfig?.defaultBotMode) {
+      this.botMode = instanceConfig.defaultBotMode;
+    }
+    if (instanceConfig?.defaultCompanionMode) {
+      this.companionMode = instanceConfig.defaultCompanionMode;
+    }
+    if (instanceConfig?.defaultSystemPrompt?.trim()) {
+      this.geminiSystemPrompt = instanceConfig.defaultSystemPrompt.trim();
+    }
+    if (instanceConfig?.label?.trim()) {
+      this.botMemory.botName = instanceConfig.label.trim();
+    }
+
+    const customAuthDir = (instanceConfig?.authDir || process.env.WA_AUTH_DIR || '').trim();
     const isProdOrRender = process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
     // In local/dev preview, store runtime auth & media in os.tmpdir() so writing creds.json
     // during WhatsApp pairing never triggers a workspace reload and drops the active pairing code.
@@ -706,13 +818,15 @@ export class WhatsAppBotManager {
       ? path.join(process.cwd(), '.wasbot-data')
       : path.join(os.tmpdir(), 'wasbot-data');
     let resolvedAuthDir = customAuthDir || path.join(defaultDataRoot, 'wa-auth');
-    let resolvedMediaDir = path.join(defaultDataRoot, 'wa-media');
+    let resolvedMediaDir =
+      (instanceConfig?.mediaDir || '').trim() || path.join(defaultDataRoot, 'wa-media');
     try {
       fs.mkdirSync(resolvedAuthDir, { recursive: true });
       fs.mkdirSync(resolvedMediaDir, { recursive: true });
     } catch {
-      resolvedAuthDir = path.join(os.tmpdir(), 'wasbot-auth');
-      resolvedMediaDir = path.join(os.tmpdir(), 'wasbot-media');
+      const safeSuffix = (instanceConfig?.instanceId || 'primary').replace(/[^a-zA-Z0-9_-]/g, '');
+      resolvedAuthDir = path.join(os.tmpdir(), `wasbot-auth-${safeSuffix}`);
+      resolvedMediaDir = path.join(os.tmpdir(), `wasbot-media-${safeSuffix}`);
       fs.mkdirSync(resolvedAuthDir, { recursive: true });
       fs.mkdirSync(resolvedMediaDir, { recursive: true });
     }
@@ -723,21 +837,23 @@ export class WhatsAppBotManager {
     this.hydrateMsgStoreFromDisk();
     this.hydrateAntiVvConfigFromDisk();
     this.hydrateBotMemoryFromDisk();
-    this.pushLog('system', 'WASBOT.io', 'Levanter msgstore, RPG 3D/2D & fast command router initialized.');
+    this.pushLog('system', this.instanceLabel, 'Levanter msgstore, RPG 3D/2D & fast command router initialized.');
 
-    setMultiplayerNotifier((chatId, message, room) => {
-      if (room && this.onMultiplayerUpdate) {
-        this.onMultiplayerUpdate(room);
-      }
-      if (!message) return;
-      this.pushLog('out', 'WASBOT.io', message);
-      if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('web-room-') && chatId !== 'console-tester') {
-        const activeSock = this.sock;
-        const wireJid = this.latestWireJidByChat.get(chatId) || chatId;
-        const stillPlaying = hasActiveChatGame(chatId);
-        void this.sendGameBoardOrEdit(activeSock, wireJid, message, stillPlaying, undefined, false, chatId).catch(() => {});
-      }
-    });
+    if (this.isPrimaryInstance) {
+      setMultiplayerNotifier((chatId, message, room) => {
+        if (room && this.onMultiplayerUpdate) {
+          this.onMultiplayerUpdate(room);
+        }
+        if (!message) return;
+        this.pushLog('out', this.instanceLabel, message);
+        if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('web-room-') && chatId !== 'console-tester') {
+          const activeSock = this.sock;
+          const wireJid = this.latestWireJidByChat.get(chatId) || chatId;
+          const stillPlaying = hasActiveChatGame(chatId);
+          void this.sendGameBoardOrEdit(activeSock, wireJid, message, stillPlaying, undefined, false, chatId).catch(() => {});
+        }
+      });
+    }
   }
 
   private pushLog(direction: 'in' | 'out' | 'system', sender: string, text: string): void {
@@ -1098,39 +1214,24 @@ export class WhatsAppBotManager {
     return `WASBOT2~${compressed.toString('base64')}`;
   }
 
-  public async restoreSessionId(sessionId: string): Promise<WhatsAppPublicState> {
-    const cleaned = sessionId.trim().replace(/\s+/g, '');
-    let jsonStr = '';
-    if (cleaned.startsWith('WASBOT2~')) {
-      const b64 = cleaned.slice('WASBOT2~'.length);
-      jsonStr = zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf-8');
-    } else if (cleaned.startsWith('WASBOT~')) {
-      const b64 = cleaned.slice('WASBOT~'.length);
-      jsonStr = Buffer.from(b64, 'base64').toString('utf-8');
-    } else {
-      // Also accept raw base64-encoded creds.json or gzipped base64 without prefix
-      const rawBuf = Buffer.from(cleaned, 'base64');
-      try {
-        jsonStr =
-          rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b
-            ? zlib.gunzipSync(rawBuf).toString('utf-8')
-            : rawBuf.toString('utf-8');
-        const parsed = JSON.parse(jsonStr) as Record<string, unknown>;
-        if (!parsed || typeof parsed !== 'object' || (!('noiseKey' in parsed) && !('me' in parsed))) {
-          throw new Error('Not a WhatsApp credentials object');
-        }
-      } catch {
-        throw new Error('Invalid Session ID format. Expected WASBOT2~... or WASBOT~... (get yours via .session).');
-      }
-    }
-    JSON.parse(jsonStr);
-    // Start with a clean auth dir containing the restored creds.json so stale signal keys never cause Bad MAC
+  public async restoreSessionId(
+    sessionId: string,
+    companionModeOverride?: CompanionMode
+  ): Promise<WhatsAppPublicState> {
+    const { credsJson, extraFiles } = parsePortableSessionPayload(sessionId);
+    // Start with a clean auth dir containing the restored creds.json (+ any Levanter keys) so stale signal keys never cause Bad MAC
     fs.rmSync(this.authDir, { recursive: true, force: true });
     fs.mkdirSync(this.authDir, { recursive: true });
-    fs.writeFileSync(path.join(this.authDir, 'creds.json'), jsonStr, 'utf-8');
+    fs.writeFileSync(path.join(this.authDir, 'creds.json'), credsJson, 'utf-8');
+    for (const [fileName, contents] of Object.entries(extraFiles)) {
+      const resolved = path.resolve(this.authDir, fileName);
+      if (resolved.startsWith(this.authDir + path.sep)) {
+        fs.writeFileSync(resolved, contents, 'utf-8');
+      }
+    }
     this.refreshCredsCacheFromDisk();
-    this.pushLog('system', 'WASBOT.io', 'Restored credentials from SESSION_ID. Connecting...');
-    return this.startSocket('qr', null, false);
+    this.pushLog('system', this.instanceLabel, 'Restored credentials from SESSION_ID. Connecting...');
+    return this.startSocket('qr', null, false, companionModeOverride || this.companionMode);
   }
 
   private safeNormalizeJid(jid?: string | null): string {
@@ -1547,31 +1648,42 @@ export class WhatsAppBotManager {
     }
 
     for (const { src, vo } of candidates) {
-      for (const k of ['imageMessage', 'videoMessage', 'ptvMessage', 'audioMessage', 'stickerMessage', 'documentMessage'] as const) {
-        const obj = src[k] as Record<string, unknown> | undefined;
-        if (obj && typeof obj === 'object') {
-          const normalizedKey: 'imageMessage' | 'videoMessage' | 'audioMessage' | 'stickerMessage' | 'documentMessage' =
-            k === 'ptvMessage' ? 'videoMessage' : k;
-          const kind: MediaKind =
-            k === 'imageMessage'
-              ? 'image'
-              : k === 'videoMessage' || k === 'ptvMessage'
-              ? 'video'
-              : k === 'audioMessage'
-              ? 'voicenote'
-              : k === 'documentMessage'
-              ? 'document'
-              : 'sticker';
-          const isViewOnce = vo || Boolean(obj.viewOnce);
-          const cleanObj = isViewOnce ? { ...obj, viewOnce: false } : obj;
-          return {
-            payload: { [normalizedKey]: cleanObj },
-            innerType: normalizedKey,
-            kind,
-            mediaObj: cleanObj,
-            isViewOnce,
-            isPtv: k === 'ptvMessage',
-          };
+      const extraMediaSrcs: Record<string, unknown>[] = [src];
+      const interactiveHdr = (src.interactiveMessage as { header?: Record<string, unknown> } | undefined)?.header;
+      if (interactiveHdr && typeof interactiveHdr === 'object') extraMediaSrcs.push(interactiveHdr);
+      const buttonsObj = src.buttonsMessage as Record<string, unknown> | undefined;
+      if (buttonsObj && typeof buttonsObj === 'object') extraMediaSrcs.push(buttonsObj);
+      const tplHydrated = (src.templateMessage as { hydratedTemplate?: Record<string, unknown>; hydratedFourRowTemplate?: Record<string, unknown> } | undefined);
+      if (tplHydrated?.hydratedTemplate) extraMediaSrcs.push(tplHydrated.hydratedTemplate);
+      if (tplHydrated?.hydratedFourRowTemplate) extraMediaSrcs.push(tplHydrated.hydratedFourRowTemplate);
+
+      for (const container of extraMediaSrcs) {
+        for (const k of ['imageMessage', 'videoMessage', 'ptvMessage', 'audioMessage', 'stickerMessage', 'documentMessage'] as const) {
+          const obj = container[k] as Record<string, unknown> | undefined;
+          if (obj && typeof obj === 'object') {
+            const normalizedKey: 'imageMessage' | 'videoMessage' | 'audioMessage' | 'stickerMessage' | 'documentMessage' =
+              k === 'ptvMessage' ? 'videoMessage' : k;
+            const kind: MediaKind =
+              k === 'imageMessage'
+                ? 'image'
+                : k === 'videoMessage' || k === 'ptvMessage'
+                ? 'video'
+                : k === 'audioMessage'
+                ? 'voicenote'
+                : k === 'documentMessage'
+                ? 'document'
+                : 'sticker';
+            const isViewOnce = vo || Boolean(obj.viewOnce);
+            const cleanObj = isViewOnce ? { ...obj, viewOnce: false } : obj;
+            return {
+              payload: { [normalizedKey]: cleanObj },
+              innerType: normalizedKey,
+              kind,
+              mediaObj: cleanObj,
+              isViewOnce,
+              isPtv: k === 'ptvMessage',
+            };
+          }
         }
       }
     }
@@ -1595,8 +1707,12 @@ export class WhatsAppBotManager {
 
     const { payload, innerType, mediaObj, isPtv } = mediaDetails;
     const baseMediaType = innerType.replace('Message', '') as 'image' | 'video' | 'audio' | 'sticker' | 'document';
-    const mediaTypesToTry: Array<'image' | 'video' | 'audio' | 'sticker' | 'document' | 'ptv'> = isPtv
-      ? ['video', 'ptv']
+    const mediaTypesToTry: Array<'image' | 'video' | 'audio' | 'sticker' | 'document' | 'ptv' | 'ptt' | 'gif'> = isPtv
+      ? ['ptv', 'video']
+      : baseMediaType === 'audio' && mediaObj.ptt
+      ? ['audio', 'ptt']
+      : baseMediaType === 'video' && mediaObj.gifPlayback
+      ? ['video', 'gif']
       : [baseMediaType];
     let mediaKey = this.normalizeMediaKey(mediaObj.mediaKey);
     let directPath =
@@ -1631,7 +1747,6 @@ export class WhatsAppBotManager {
       u: string | undefined
     ): Promise<Buffer | null> => {
       if (!mk || (!dp && !u)) return null;
-      // Try signed `url` alone, `directPath` alone, and full object separately so neither masks the other.
       const streamCandidates: Array<Parameters<typeof downloadContentFromMessage>[0]> = [];
       const hashFields = {
         ...(fileSha256 ? { fileSha256 } : {}),
@@ -1639,6 +1754,9 @@ export class WhatsAppBotManager {
       };
       if (u) streamCandidates.push({ mediaKey: mk, url: u, ...hashFields });
       if (dp) streamCandidates.push({ mediaKey: mk, directPath: dp, ...hashFields });
+      // Also try MAC-only without hash fields in case a phone-forwarded preview carried stale hashes
+      if (u) streamCandidates.push({ mediaKey: mk, url: u });
+      if (dp) streamCandidates.push({ mediaKey: mk, directPath: dp });
       streamCandidates.push({
         ...mediaObj,
         mediaKey: mk,
@@ -1676,21 +1794,40 @@ export class WhatsAppBotManager {
       return null;
     };
 
-    // 0) If we have mediaKey but missing CDN URL/directPath, ask WhatsApp to re-upload/refresh paths first
+    // 0) If we have mediaKey but missing CDN URL/directPath, ask WhatsApp to re-upload/refresh paths first across key variations
     let workingMsg = targetMsg;
     const refreshMediaPaths = async (): Promise<boolean> => {
       if (!this.sock) return false;
+      const baseKey = workingMsg.key || { remoteJid: '', id: `${Date.now()}`, fromMe: false };
+      const altRemote =
+        baseKey.remoteJid && baseKey.remoteJid.endsWith('@lid')
+          ? this.resolveCanonicalChatId(baseKey.remoteJid, (baseKey as { remoteJidAlt?: string }).remoteJidAlt)
+          : undefined;
+      const keyVariants: WAMessage['key'][] = [
+        baseKey,
+        { ...baseKey, fromMe: !baseKey.fromMe },
+        ...(altRemote && altRemote !== baseKey.remoteJid
+          ? [
+              { ...baseKey, remoteJid: altRemote },
+              { ...baseKey, remoteJid: altRemote, fromMe: !baseKey.fromMe },
+            ]
+          : []),
+      ];
+
       const attempts: WAMessage[] = [workingMsg];
       if (mediaKey) {
-        attempts.push({
-          ...workingMsg,
-          message: {
-            [innerType]: {
-              ...mediaObj,
-              mediaKey,
+        for (const kv of keyVariants) {
+          attempts.push({
+            ...workingMsg,
+            key: kv,
+            message: {
+              [innerType]: {
+                ...mediaObj,
+                mediaKey,
+              },
             },
-          },
-        } as WAMessage);
+          } as WAMessage);
+        }
       }
       for (const candidateMsg of attempts) {
         try {
@@ -1708,7 +1845,7 @@ export class WhatsAppBotManager {
                 typeof refDetails.mediaObj.url === 'string' && refDetails.mediaObj.url.startsWith('https://')
                   ? refDetails.mediaObj.url
                   : url;
-              return true;
+              if (directPath || url) return true;
             }
           }
         } catch (err) {
@@ -1722,7 +1859,7 @@ export class WhatsAppBotManager {
       await refreshMediaPaths();
     }
 
-    // 1) Fast direct stream decryption (tests signed url alone, directPath alone, and combined)
+    // 1) Fast direct stream decryption (tests signed url alone, directPath alone, MAC-only, and combined)
     const fastStreamBuf = await tryStreamCandidates(mediaKey, directPath, url);
     if (fastStreamBuf) return fastStreamBuf;
 
@@ -2075,8 +2212,9 @@ export class WhatsAppBotManager {
     }
 
     const fileLen = Number(details.mediaObj.fileLength || 0);
-    // Keep hosting lightweight: skip massive >12 MB files
-    if (fileLen > 12 * 1024 * 1024) return;
+    // Keep hosting lightweight: allow larger View-Once clips up to 28MB, cap regular background copies at 12MB
+    const maxCacheLen = details.isViewOnce ? 28 * 1024 * 1024 : 12 * 1024 * 1024;
+    if (fileLen > maxCacheLen) return;
 
     const buffer = await this.downloadMediaBufferSafe(msg, details);
     if (!buffer || buffer.length === 0) {
@@ -3384,27 +3522,27 @@ export class WhatsAppBotManager {
     }, 8000);
   }
 
+  private isAllowedConversationalChat(
+    chatId: string,
+    wireJid: string,
+    rawMsg?: WAMessage
+  ): boolean {
+    if (chatId === 'console-tester') return true;
+    const altJid = (rawMsg?.key as { remoteJidAlt?: string } | undefined)?.remoteJidAlt;
+    if (this.sock && this.isSelfChatJid(this.sock, wireJid, altJid)) return true;
+    return false;
+  }
+
   private shouldUnderstandConversationally(
     chatId: string,
     wireJid: string,
-    trimmed: string,
+    _trimmed: string,
     rawMsg: WAMessage | undefined,
     forceAiFallback: boolean
   ): boolean {
     if (forceAiFallback || this.geminiAutoReply) return true;
-    if (chatId === 'console-tester') return true;
-    if (!chatId.endsWith('@g.us') && !chatId.startsWith('console')) return true;
-    if (this.sock && this.isSelfChatJid(this.sock, wireJid)) return true;
-
-    const ctx = this.getQuotedContext(rawMsg);
-    const selfJid = this.getSelfJid();
-    if (ctx?.stanzaId && this.sentMessageIds.has(ctx.stanzaId)) return true;
-    if (ctx?.participant && selfJid && this.safeNormalizeJid(ctx.participant) === selfJid) return true;
-    if (ctx?.mentionedJid?.some((j) => selfJid && this.safeNormalizeJid(j) === selfJid)) return true;
-
-    const escapedBotName = (this.botMemory.botName || 'WASBOT').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const nameRe = new RegExp(`\\b(?:wasbot|bot|${escapedBotName})\\b`, 'i');
-    return nameRe.test(trimmed);
+    // ONLY chat without commands in ConsoleTester or Owner Self-Chat ("Message yourself") — NEVER in other people's chats!
+    return this.isAllowedConversationalChat(chatId, wireJid, rawMsg);
   }
 
   private async processIncomingText(
@@ -3419,9 +3557,20 @@ export class WhatsAppBotManager {
     replyJidOverride?: string
   ): Promise<string | null> {
     const wireJid = replyJidOverride || chatId;
-    const trimmed = rawText.trim();
+    let trimmed = rawText.trim();
+    if (trimmed.startsWith('(') && trimmed.endsWith(')')) {
+      const unwrapped = trimmed.slice(1, -1).trim();
+      if (unwrapped && (this.matchCommandPrefix(unwrapped) || extractUrlsFromText(unwrapped).length > 0)) {
+        trimmed = unwrapped;
+      }
+    }
     const p = this.prefix;
     const matchedPrefix = this.matchCommandPrefix(trimmed);
+    const isConsoleOrSelf = this.isAllowedConversationalChat(chatId, wireJid, rawMsg);
+    const isOwnerSender =
+      chatId === 'console-tester' ||
+      Boolean(rawMsg?.key?.fromMe) ||
+      this.isOwnMessageKey(rawMsg?.key);
 
     // Universal Adapter Memory: track user activity, quoted message & last URL per chat
     if (!resolvedTypo && trimmed) {
@@ -3458,12 +3607,14 @@ export class WhatsAppBotManager {
     if (
       this.isPluginOn('antilink') &&
       !matchedPrefix &&
+      !isOwnerSender &&
+      chatId.endsWith('@g.us') &&
       /(chat\.whatsapp\.com\/|https?:\/\/t\.me\/)/i.test(trimmed)
     ) {
       return `🛡️ *Anti-Link Guard:* Unauthorized invite links are restricted in this chat, *${senderName}*.`;
     }
 
-    if (!matchedPrefix && this.blockedWordRules.length > 0) {
+    if (!matchedPrefix && !isOwnerSender && this.blockedWordRules.length > 0) {
       const lower = trimmed.toLowerCase();
       const hitRule = this.blockedWordRules.find(
         (r) =>
@@ -3535,7 +3686,27 @@ export class WhatsAppBotManager {
         }
       }
 
-      // Teachable Adapter Brain: "learn key = value" or recalled learned phrase
+      // In OTHER people's chats (DMs or groups), NEVER chat or run prefix-free triggers unless explicitly commanded!
+      if (!isConsoleOrSelf) {
+        if (this.isPluginOn('afk') && this.afkReason && !isOwnerSender && !trimmed.toLowerCase().includes('afk')) {
+          return `💤 *AFK Auto-Reply:* Currently away — _"${this.afkReason}"_`;
+        }
+        if (forceAiFallback || this.geminiAutoReply) {
+          return this.handleNaturalAssistantCommand(
+            chatId,
+            wireJid,
+            trimmed,
+            senderName,
+            senderId,
+            rawMsg,
+            meta,
+            'bot'
+          );
+        }
+        return null;
+      }
+
+      // Teachable Adapter Brain & conversational shortcuts (Self-chat & ConsoleTester only)
       const learnMatch = trimmed.match(/^learn\s+(.+?)\s*=\s*(.+)$/i);
       if (learnMatch) {
         withoutPrefix = `learn ${learnMatch[1].trim()} = ${learnMatch[2].trim()}`;
@@ -3560,7 +3731,7 @@ export class WhatsAppBotManager {
           withoutPrefix = trimmed;
         } else if (naturalIntent) {
           withoutPrefix = `${naturalIntent.cmd} ${naturalIntent.args}`.trim();
-        } else if (this.afkReason && !trimmed.toLowerCase().includes('afk')) {
+        } else if (this.isPluginOn('afk') && this.afkReason && !trimmed.toLowerCase().includes('afk')) {
           return `💤 *AFK Auto-Reply:* Currently away — _"${this.afkReason}"_`;
         } else if (this.shouldUnderstandConversationally(chatId, wireJid, trimmed, rawMsg, forceAiFallback)) {
           return this.handleNaturalAssistantCommand(
@@ -4158,9 +4329,13 @@ export class WhatsAppBotManager {
       return `🔍 *View-Once Diagnostics (.vvdiag)*\n• *Connection:* \`${diag.connectionState}\` (${diag.mode || 'none'})\n• *Socket Profile:* \`${this.getCompanionLabel(diag.companionMode)}\`\n• *WhatsApp Creds Platform:* \`${diag.linkedPlatform || 'unknown'}\`\n• *Anti-VV Mode:* \`${diag.antivvConfig.mode}\` → \`${diag.antivvConfig.dest}\`\n• *Vault Items:* *${diag.mediaVaultSize}* · *Unlocked:* *${diag.savedViewOnceCount}*\n• *Withheld Stubs (\`view_once_unavailable\`):* *${diag.unavailableViewOnceCount}*\n\n*Recent Trace:*\n${recentTrace}`;
     }
 
-    // .vv, .viewonce, .readviewonce, .vv2, .viewonce2, .vv3, .save, .vb, .antivv
+    // .vv, .unlock, .vvunlock, .unviewonce, .reveal, .viewonce, .readviewonce, .vv2, .viewonce2, .vv3, .save, .vb
     if (
       cmd === 'vv' ||
+      cmd === 'unlock' ||
+      cmd === 'vvunlock' ||
+      cmd === 'unviewonce' ||
+      cmd === 'reveal' ||
       cmd === 'viewonce' ||
       cmd === 'readviewonce' ||
       cmd === 'vb' ||
@@ -4170,6 +4345,8 @@ export class WhatsAppBotManager {
       cmd === 'save'
     ) {
       const ctx = this.getQuotedContext(rawMsg);
+      const isUnlockCmd =
+        cmd === 'unlock' || cmd === 'vvunlock' || cmd === 'unviewonce' || cmd === 'reveal';
       const qMediaProbe = ctx?.quotedMessage ? this.extractMediaDetails(ctx.quotedMessage) : null;
       this.recordVvDiag(
         'cmd-vv',
@@ -4211,6 +4388,7 @@ export class WhatsAppBotManager {
       const shouldConfirmRedirect = destJid !== wireJid;
 
       if (this.sock && this.connectionState === 'connected') {
+        const triedStrategies: string[] = [];
         const selfSet = new Set<string>();
         for (const ownJid of [selfJid, this.sock.user?.id, (this.sock.user as { lid?: string } | undefined)?.lid]) {
           if (!ownJid) continue;
@@ -4227,57 +4405,72 @@ export class WhatsAppBotManager {
             ? participantAliases.some((a) => selfSet.has(a))
             : Boolean(rawMsg?.key?.fromMe && this.isSelfChatJid(this.sock, wireJid));
 
-        // 0) If user sent .vv / .vv2 / .vv3 directly as a caption on media itself (let q = m.quoted ? m.quoted : m)
+        const sendMatchedRecord = async (rec: SavedMediaRecord, labelSuffix = ''): Promise<boolean> => {
+          const cap = isVv3
+            ? ''
+            : rec.caption
+            ? `${openCaption}${labelSuffix}\n💬 ${rec.caption}`
+            : `${openCaption}${labelSuffix}`;
+          const ok = await this.sendMediaRecord(destJid, rec, cap, quoteForDest, sendOpts);
+          if (ok) this.savedViewOnceCount += 1;
+          return ok;
+        };
+
+        // Strategy 1: If user sent .vv / .unlock directly as caption on media itself
         if (!ctx?.quotedMessage && rawMsg?.message) {
           const selfMedia = this.extractMediaDetails(rawMsg.message as Record<string, unknown>);
           if (selfMedia) {
+            triedStrategies.push('direct-caption-media');
             const ok = await this.unwrapViewOnce(rawMsg, destJid, openCaption, quoteForDest, sendOpts);
-            if (ok) {
+            if (ok) return shouldConfirmRedirect ? privateSuccessMsg : null;
+          }
+        }
+
+        // Strategy 2: Wait for in-flight background decryption / PDO download for quoted stanzaId
+        if (ctx?.stanzaId) {
+          const inFlightMedia = this.pendingMediaTasks.get(ctx.stanzaId);
+          if (inFlightMedia) {
+            triedStrategies.push('await-pending-decrypt');
+            await Promise.race([inFlightMedia, new Promise((r) => setTimeout(r, 5500))]);
+          }
+        }
+
+        // Strategy 3: Check cached mediaVault & lastViewOnceRecordByChat by exact stanzaId
+        if (ctx?.stanzaId && this.mediaVault.has(ctx.stanzaId)) {
+          triedStrategies.push('media-vault-id');
+          if (await sendMatchedRecord(this.mediaVault.get(ctx.stanzaId)!)) {
+            return shouldConfirmRedirect ? privateSuccessMsg : null;
+          }
+        }
+
+        // Strategy 4: Check Levanter persistent msgstore (rawMessagesById + recentMessages) by stanzaId
+        const storedRawMsg = ctx?.stanzaId
+          ? this.rawMessagesById.get(ctx.stanzaId) || this.recentMessages.get(ctx.stanzaId)?.msg
+          : undefined;
+        if (storedRawMsg) {
+          triedStrategies.push('raw-msgstore-id');
+          if (await this.unwrapViewOnce(storedRawMsg, destJid, openCaption, quoteForDest, sendOpts)) {
+            return shouldConfirmRedirect ? privateSuccessMsg : null;
+          }
+          // Try with canonical JID in case re-upload key differed
+          if (chatId && chatId !== storedRawMsg.key?.remoteJid && storedRawMsg.key) {
+            const altRaw = {
+              ...storedRawMsg,
+              key: { ...storedRawMsg.key, remoteJid: chatId },
+            } as WAMessage;
+            if (await this.unwrapViewOnce(altRaw, destJid, openCaption, quoteForDest, sendOpts)) {
               return shouldConfirmRedirect ? privateSuccessMsg : null;
             }
           }
         }
 
-        // 0.5) If background media decryption for quoted stanzaId is currently in flight, wait briefly for it
-        if (ctx?.stanzaId) {
-          const inFlightMedia = this.pendingMediaTasks.get(ctx.stanzaId);
-          if (inFlightMedia) {
-            await Promise.race([inFlightMedia, new Promise((r) => setTimeout(r, 4500))]);
-          }
-        }
-
-        // 1) Check already-decrypted cached media vault by stanzaId
-        if (ctx?.stanzaId && this.mediaVault.has(ctx.stanzaId)) {
-          const cachedRec = this.mediaVault.get(ctx.stanzaId)!;
-          const cap = isVv3
-            ? ''
-            : cachedRec.caption
-            ? `${openCaption}\n💬 ${cachedRec.caption}`
-            : openCaption;
-          const ok = await this.sendMediaRecord(destJid, cachedRec, cap, quoteForDest, sendOpts);
-          if (ok) {
-            this.savedViewOnceCount += 1;
-            return shouldConfirmRedirect ? privateSuccessMsg : null;
-          }
-        }
-
-        // 2) Check Levanter persistent msgstore (rawMessagesById + recentMessages fallback) by stanzaId
-        const storedRawMsg = ctx?.stanzaId
-          ? this.rawMessagesById.get(ctx.stanzaId) || this.recentMessages.get(ctx.stanzaId)?.msg
-          : undefined;
-        if (storedRawMsg) {
-          const ok = await this.unwrapViewOnce(storedRawMsg, destJid, openCaption, quoteForDest, sendOpts);
-          if (ok) {
-            return shouldConfirmRedirect ? privateSuccessMsg : null;
-          }
-        }
-
-        // 3) Direct quoted View-Once or media extraction (supports viewOnceMessageV2, viewOnceMessage, viewOnceMessageV2Extension, & v7 viewOnce:true)
+        // Strategy 5: Direct quoted extraction across all wrappers + key variations + hash match
         const directQuoted =
           (rawMsg?.message as { extendedTextMessage?: { contextInfo?: { quotedMessage?: Record<string, unknown> } } } | undefined)
             ?.extendedTextMessage?.contextInfo?.quotedMessage || ctx?.quotedMessage;
 
         let quotedMissingMediaPayload = false;
+        let quotedVoDetails: ReturnType<WhatsAppBotManager['extractMediaDetails']> = null;
         if (directQuoted) {
           const viewOnceInner =
             (directQuoted.viewOnceMessageV2 as { message?: Record<string, unknown> } | undefined)?.message ||
@@ -4285,27 +4478,73 @@ export class WhatsAppBotManager {
             (directQuoted.viewOnceMessageV2Extension as { message?: Record<string, unknown> } | undefined)?.message ||
             this.extractViewOncePayload(directQuoted);
 
-          const voDetails = this.extractMediaDetails(viewOnceInner || directQuoted);
-          if (voDetails) {
-            const mediaData = voDetails.mediaObj;
+          quotedVoDetails = this.extractMediaDetails(viewOnceInner || directQuoted);
+
+          // 5a: Cross-match fileSha256 / fileEncSha256 against any full stored WAMessage in rawMessagesById
+          if (quotedVoDetails) {
+            const qSha = this.normalizeMediaKey(quotedVoDetails.mediaObj.fileSha256);
+            const qEncSha = this.normalizeMediaKey(quotedVoDetails.mediaObj.fileEncSha256);
+            const qShaB64 = qSha ? Buffer.from(qSha).toString('base64') : '';
+            const qEncB64 = qEncSha ? Buffer.from(qEncSha).toString('base64') : '';
+            if (qShaB64 || qEncB64) {
+              triedStrategies.push('sha256-vault-scan');
+              for (const rawEntry of Array.from(this.rawMessagesById.values()).reverse()) {
+                if (!rawEntry?.message) continue;
+                const entryDet = this.extractMediaDetails(rawEntry.message as Record<string, unknown>);
+                if (!entryDet) continue;
+                const eSha = this.normalizeMediaKey(entryDet.mediaObj.fileSha256);
+                const eEnc = this.normalizeMediaKey(entryDet.mediaObj.fileEncSha256);
+                const matched =
+                  (qShaB64 && eSha && Buffer.from(eSha).toString('base64') === qShaB64) ||
+                  (qEncB64 && eEnc && Buffer.from(eEnc).toString('base64') === qEncB64);
+                if (matched) {
+                  if (await this.unwrapViewOnce(rawEntry, destJid, openCaption, quoteForDest, sendOpts)) {
+                    return shouldConfirmRedirect ? privateSuccessMsg : null;
+                  }
+                }
+              }
+            }
+
+            // 5b: Direct download / CDN / reupload attempts on directQuoted across key variations
+            const mediaData = quotedVoDetails.mediaObj;
             const normKey = this.normalizeMediaKey(mediaData.mediaKey);
             const hasDirectPath = typeof mediaData.directPath === 'string' && mediaData.directPath.startsWith('/');
             const hasUrl = typeof mediaData.url === 'string' && mediaData.url.startsWith('https://');
-            const hasMediaFields = Boolean(normKey) || hasDirectPath || hasUrl;
+            const hasMediaFields = Boolean(normKey) && (hasDirectPath || hasUrl || Boolean(this.sock));
 
             if (hasMediaFields) {
-              const quotedFake = {
-                key: {
+              triedStrategies.push('direct-quoted-decrypt');
+              const keyCandidates: Array<NonNullable<WAMessage['key']>> = [
+                {
                   remoteJid: wireJid,
                   id: ctx?.stanzaId || `${Date.now()}`,
                   fromMe: inferredFromMe,
                   ...(wireJid.endsWith('@g.us') && ctx?.participant ? { participant: ctx.participant } : {}),
                 },
-                message: directQuoted,
-              } as WAMessage;
-              const ok = await this.unwrapViewOnce(quotedFake, destJid, openCaption, quoteForDest, sendOpts);
-              if (ok) {
-                return shouldConfirmRedirect ? privateSuccessMsg : null;
+              ];
+              if (aliases.length > 1) {
+                for (const a of aliases) {
+                  if (a !== wireJid) {
+                    keyCandidates.push({
+                      remoteJid: a,
+                      id: ctx?.stanzaId || `${Date.now()}`,
+                      fromMe: inferredFromMe,
+                      ...(a.endsWith('@g.us') && ctx?.participant ? { participant: ctx.participant } : {}),
+                    });
+                  }
+                }
+              }
+              keyCandidates.push({
+                remoteJid: wireJid,
+                id: ctx?.stanzaId || `${Date.now()}`,
+                fromMe: !inferredFromMe,
+              });
+
+              for (const kCand of keyCandidates) {
+                const quotedFake = { key: kCand, message: directQuoted } as WAMessage;
+                if (await this.unwrapViewOnce(quotedFake, destJid, openCaption, quoteForDest, sendOpts)) {
+                  return shouldConfirmRedirect ? privateSuccessMsg : null;
+                }
               }
             } else {
               quotedMissingMediaPayload = true;
@@ -4313,78 +4552,99 @@ export class WhatsAppBotManager {
           }
         }
 
-        // 3.2) Exact-ID check against lastViewOnceRecordByChat (only fallback to another message if user didn't quote a specific View-Once)
+        // Strategy 6: Exact-ID check against lastViewOnceRecordByChat
         if (ctx?.stanzaId && !isVv3) {
           for (const a of aliases) {
             const chatVoRec = this.lastViewOnceRecordByChat.get(a);
             if (chatVoRec && chatVoRec.msgId === ctx.stanzaId) {
-              const cap = chatVoRec.caption ? `${openCaption}\n💬 ${chatVoRec.caption}` : openCaption;
-              const ok = await this.sendMediaRecord(destJid, chatVoRec, cap, quoteForDest, sendOpts);
-              if (ok) {
-                this.savedViewOnceCount += 1;
+              triedStrategies.push('chat-vo-exact-id');
+              if (await sendMatchedRecord(chatVoRec)) {
                 return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             }
           }
         }
 
-        // 3.5) If media keys were stripped/unavailable, request PDO Placeholder Resend from phone
-        // Note: Baileys requestPlaceholderResend waits 2000ms before sending + 8000ms for phone (~10s+ total)
+        // Strategy 7: Exhaustive Multi-Key PDO Placeholder Resend (wireJid + canonical PN/LID + fromMe toggle)
         if (ctx?.stanzaId && typeof this.sock.requestPlaceholderResend === 'function') {
-          const pdoAgeMs = cachedStub?.pdoRequestedAt ? Date.now() - cachedStub.pdoRequestedAt : Infinity;
-          const shouldDispatchPdo = !cachedStub?.pdoRequestedAt || pdoAgeMs > 13_000;
+          triedStrategies.push('pdo-placeholder-resend');
+          const pdoKeys: Array<NonNullable<WAMessage['key']>> = [];
+          const seenPdo = new Set<string>();
+          const pushPdoKey = (rJid: string, fm: boolean, part?: string) => {
+            if (!rJid) return;
+            const kStr = `${rJid}|${fm}|${part || ''}`;
+            if (seenPdo.has(kStr)) return;
+            seenPdo.add(kStr);
+            pdoKeys.push({
+              remoteJid: rJid,
+              fromMe: fm,
+              id: cachedStub?.key?.id || ctx.stanzaId!,
+              ...(!fm && rJid.endsWith('@g.us') && part ? { participant: part } : {}),
+            });
+          };
 
-          if (shouldDispatchPdo) {
+          const stubRemote = cachedStub?.key?.remoteJid || wireJid;
+          const stubFromMe =
+            cachedStub?.key?.fromMe !== undefined ? Boolean(cachedStub.key.fromMe) : inferredFromMe;
+          const stubParticipant = cachedStub?.key?.participant || ctx.participant;
+
+          pushPdoKey(stubRemote, stubFromMe, stubParticipant);
+          for (const a of aliases) {
+            pushPdoKey(a, stubFromMe, stubParticipant);
+          }
+          if (isUnlockCmd) {
+            pushPdoKey(stubRemote, !stubFromMe, stubParticipant);
+          }
+
+          const ts = cachedStub?.timestamp || Math.floor(Date.now() / 1000);
+          const primaryKey = pdoKeys[0];
+          const pdoAgeMs = cachedStub?.pdoRequestedAt ? Date.now() - cachedStub.pdoRequestedAt : Infinity;
+
+          if (primaryKey && (!cachedStub?.pdoRequestedAt || pdoAgeMs > 10_000 || isUnlockCmd)) {
             await this.placeholderResendCache.del(ctx.stanzaId);
-            const stubRemote = cachedStub?.key?.remoteJid || wireJid;
-            const isGroupPdo = stubRemote.endsWith('@g.us');
-            const stubFromMe =
-              cachedStub?.key?.fromMe !== undefined ? Boolean(cachedStub.key.fromMe) : inferredFromMe;
-            const stubParticipant = cachedStub?.key?.participant || ctx.participant;
-            const pdoKey = {
-              remoteJid: stubRemote,
-              fromMe: stubFromMe,
-              id: cachedStub?.key?.id || ctx.stanzaId,
-              ...(!stubFromMe && isGroupPdo && stubParticipant ? { participant: stubParticipant } : {}),
-            };
             this.unavailableViewOnceInfoById.set(ctx.stanzaId, {
-              key: pdoKey,
+              key: primaryKey,
               remoteJidAlt: cachedStub?.remoteJidAlt,
               participantAlt: cachedStub?.participantAlt,
-              timestamp: cachedStub?.timestamp || Math.floor(Date.now() / 1000),
+              timestamp: ts,
               pdoRequestedAt: Date.now(),
             });
             try {
               void this.sock
-                .requestPlaceholderResend(pdoKey, {
-                  key: pdoKey,
-                  messageTimestamp: cachedStub?.timestamp || Math.floor(Date.now() / 1000),
-                })
+                .requestPlaceholderResend(primaryKey, { key: primaryKey, messageTimestamp: ts })
                 .catch(() => {});
             } catch {
-              // Ignore PDO resend dispatch error
+              // ignore
             }
           }
 
-          for (let attempt = 0; attempt < 38; attempt++) {
+          // Poll for PDO answer, dispatching alternate JID/fromMe candidate midway if primary hasn't answered
+          let altDispatched = false;
+          const maxAttempts = isUnlockCmd ? 36 : 30;
+          for (let attempt = 0; attempt < maxAttempts; attempt++) {
             await new Promise((r) => setTimeout(r, 350));
+            if (attempt === 16 && !altDispatched && pdoKeys.length > 1) {
+              altDispatched = true;
+              triedStrategies.push('pdo-alt-jid-retry');
+              await this.placeholderResendCache.del(ctx.stanzaId);
+              const altKey = pdoKeys[1];
+              try {
+                void this.sock
+                  .requestPlaceholderResend(altKey, { key: altKey, messageTimestamp: ts })
+                  .catch(() => {});
+              } catch {
+                // ignore
+              }
+            }
             if (this.mediaVault.has(ctx.stanzaId)) {
               const recoveredRec = this.mediaVault.get(ctx.stanzaId)!;
-              const cap = isVv3
-                ? ''
-                : recoveredRec.caption
-                ? `${openCaption}\n💬 ${recoveredRec.caption}`
-                : openCaption;
-              const ok = await this.sendMediaRecord(destJid, recoveredRec, cap, quoteForDest, sendOpts);
-              if (ok) {
-                this.savedViewOnceCount += 1;
+              if (await sendMatchedRecord(recoveredRec)) {
                 return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             }
             if (this.rawMessagesById.has(ctx.stanzaId)) {
               const recoveredRaw = this.rawMessagesById.get(ctx.stanzaId)!;
-              const ok = await this.unwrapViewOnce(recoveredRaw, destJid, openCaption, quoteForDest, sendOpts);
-              if (ok) {
+              if (await this.unwrapViewOnce(recoveredRaw, destJid, openCaption, quoteForDest, sendOpts)) {
                 return shouldConfirmRedirect ? privateSuccessMsg : null;
               }
             }
@@ -4394,78 +4654,12 @@ export class WhatsAppBotManager {
           }
         }
 
-        // 3.9) Smart Brain Adapter fallback: if no direct quote right now, try lastQuoted from chatAdapterMemory
-        if (!ctx?.stanzaId && !ctx?.quotedMessage) {
-          const memQ = this.chatAdapterMemory.get(chatId)?.lastQuoted;
-          if (memQ?.stanzaId && this.mediaVault.has(memQ.stanzaId)) {
-            const memRec = this.mediaVault.get(memQ.stanzaId)!;
-            const cap = memRec.caption ? `${openCaption}\n💬 ${memRec.caption}` : openCaption;
-            const ok = await this.sendMediaRecord(destJid, memRec, cap, quoteForDest, sendOpts);
-            if (ok) {
-              this.savedViewOnceCount += 1;
-              return shouldConfirmRedirect ? privateSuccessMsg : null;
-            }
-          }
-          if (memQ?.quotedMessage) {
-            const memDetails = this.extractMediaDetails(memQ.quotedMessage);
-            if (memDetails) {
-              const fakeMem = {
-                key: {
-                  remoteJid: wireJid,
-                  id: memQ.stanzaId || `${Date.now()}`,
-                  fromMe: false,
-                  ...(memQ.participant ? { participant: memQ.participant } : {}),
-                },
-                message: memQ.quotedMessage,
-              } as WAMessage;
-              const ok = await this.unwrapViewOnce(fakeMem, destJid, openCaption, quoteForDest, sendOpts);
-              if (ok) {
-                return shouldConfirmRedirect ? privateSuccessMsg : null;
-              }
-            }
-          }
-        }
-
-        // 4) When standalone `.vv` / `.vv2` / `.vb` (not quoting a specific message), return latest cached View-Once
-        if (!ctx?.stanzaId && !isVv3) {
-          let cachedVoRec: SavedMediaRecord | undefined;
-          for (const a of aliases) {
-            cachedVoRec = this.lastViewOnceRecordByChat.get(a);
-            if (cachedVoRec) break;
-          }
-          if (!cachedVoRec && this.lastViewOnceRecordGlobal) {
-            cachedVoRec = this.lastViewOnceRecordGlobal;
-          }
-          if (cachedVoRec) {
-            const cap = cachedVoRec.caption ? `${openCaption}\n💬 ${cachedVoRec.caption}` : openCaption;
-            const ok = await this.sendMediaRecord(destJid, cachedVoRec, cap, quoteForDest, sendOpts);
-            if (ok) {
-              this.savedViewOnceCount += 1;
-              return shouldConfirmRedirect ? privateSuccessMsg : null;
-            }
-          }
-
-          let cachedVoMsg: WAMessage | undefined;
-          for (const a of aliases) {
-            cachedVoMsg = this.lastViewOnceByChat.get(a);
-            if (cachedVoMsg) break;
-          }
-          if (!cachedVoMsg && this.lastViewOnceGlobal) {
-            cachedVoMsg = this.lastViewOnceGlobal;
-          }
-          if (cachedVoMsg) {
-            const ok = await this.unwrapViewOnce(cachedVoMsg, destJid, openCaption, quoteForDest, sendOpts);
-            if (ok) {
-              return shouldConfirmRedirect ? privateSuccessMsg : null;
-            }
-          }
-        }
-
-        // 3.8) Support quoted View-Once text message (Levanter message.reply_message.txt)
+        // Strategy 8: Quoted View-Once text message
         if (directQuoted && !isVv3) {
           const quotedTextBody = this.extractPlainText(directQuoted);
           const voTextInner = this.extractViewOncePayload(directQuoted);
           if (quotedTextBody && voTextInner) {
+            triedStrategies.push('quoted-viewonce-text');
             const sentTxt = await this.sock.sendMessage(
               destJid,
               { text: `${openCaption}\n\n${quotedTextBody}` },
@@ -4478,31 +4672,161 @@ export class WhatsAppBotManager {
           }
         }
 
+        // Strategy 9: Thumbnail / Blurred Preview Recovery (when WhatsApp stripped full HD key on quoted/stored stub)
+        const previewSourceObj = quotedVoDetails?.mediaObj ||
+          (storedRawMsg?.message ? this.extractMediaDetails(storedRawMsg.message as Record<string, unknown>)?.mediaObj : undefined);
+        if (previewSourceObj && !isVv3) {
+          const thumbDp =
+            typeof previewSourceObj.thumbnailDirectPath === 'string' &&
+            previewSourceObj.thumbnailDirectPath.startsWith('/')
+              ? previewSourceObj.thumbnailDirectPath
+              : undefined;
+          const thumbKey = this.normalizeMediaKey(previewSourceObj.mediaKey);
+          if (thumbDp && thumbKey) {
+            triedStrategies.push('thumbnail-cdn-decrypt');
+            try {
+              const fakeThumbMsg = {
+                key: { remoteJid: wireJid, id: `${Date.now()}`, fromMe: false },
+                message: {
+                  imageMessage: {
+                    directPath: thumbDp,
+                    mediaKey: thumbKey,
+                    fileSha256: this.normalizeMediaKey(previewSourceObj.thumbnailSha256),
+                    fileEncSha256: this.normalizeMediaKey(previewSourceObj.thumbnailEncSha256),
+                    mimetype: 'image/jpeg',
+                  },
+                },
+              } as WAMessage;
+              const thumbDetails = this.extractMediaDetails(fakeThumbMsg.message as Record<string, unknown>);
+              const thumbBuf = thumbDetails ? await this.downloadMediaBufferSafe(fakeThumbMsg, thumbDetails) : null;
+              if (thumbBuf && thumbBuf.length > 200) {
+                const sentPrev = await this.sock.sendMessage(
+                  destJid,
+                  {
+                    image: thumbBuf,
+                    caption: `🔓 *Recovered View-Once Preview*\n_(Full HD encryption key was withheld by WhatsApp — recovered preview via thumbnail stream)_`,
+                  },
+                  quoteForDest ? { quoted: quoteForDest } : undefined
+                ).catch(() => null);
+                if (sentPrev) {
+                  this.trackSentMessage(sentPrev.key?.id, sentPrev.key, destJid, sentPrev);
+                  this.savedViewOnceCount += 1;
+                  return shouldConfirmRedirect ? privateSuccessMsg : null;
+                }
+              }
+            } catch {
+              // ignore thumbnail stream failure
+            }
+          }
+
+          const rawThumbBytes = this.normalizeMediaKey(previewSourceObj.jpegThumbnail);
+          if (rawThumbBytes && rawThumbBytes.length > 350) {
+            triedStrategies.push('embedded-jpeg-preview');
+            const thumbBuf = Buffer.from(rawThumbBytes);
+            const sentPrev = await this.sock.sendMessage(
+              destJid,
+              {
+                image: thumbBuf,
+                caption: `🔓 *Recovered View-Once Preview*\n_(Full HD payload was withheld by WhatsApp — extracted embedded preview image)_`,
+              },
+              quoteForDest ? { quoted: quoteForDest } : undefined
+            ).catch(() => null);
+            if (sentPrev) {
+              this.trackSentMessage(sentPrev.key?.id, sentPrev.key, destJid, sentPrev);
+              this.savedViewOnceCount += 1;
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
+            }
+          }
+        }
+
+        // Strategy 10: Standalone / chatAdapterMemory fallback (latest View-Once in chat or vault when no explicit quote or .unlock fallback)
+        if (!ctx?.stanzaId && !ctx?.quotedMessage) {
+          const memQ = this.chatAdapterMemory.get(chatId)?.lastQuoted;
+          if (memQ?.stanzaId && this.mediaVault.has(memQ.stanzaId)) {
+            triedStrategies.push('chat-memory-vault');
+            if (await sendMatchedRecord(this.mediaVault.get(memQ.stanzaId)!)) {
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
+            }
+          }
+          if (memQ?.quotedMessage) {
+            const memDetails = this.extractMediaDetails(memQ.quotedMessage);
+            if (memDetails) {
+              triedStrategies.push('chat-memory-quoted');
+              const fakeMem = {
+                key: {
+                  remoteJid: wireJid,
+                  id: memQ.stanzaId || `${Date.now()}`,
+                  fromMe: false,
+                  ...(memQ.participant ? { participant: memQ.participant } : {}),
+                },
+                message: memQ.quotedMessage,
+              } as WAMessage;
+              if (await this.unwrapViewOnce(fakeMem, destJid, openCaption, quoteForDest, sendOpts)) {
+                return shouldConfirmRedirect ? privateSuccessMsg : null;
+              }
+            }
+          }
+        }
+
+        if ((!ctx?.stanzaId || isUnlockCmd) && !isVv3) {
+          let cachedVoRec: SavedMediaRecord | undefined;
+          for (const a of aliases) {
+            cachedVoRec = this.lastViewOnceRecordByChat.get(a);
+            if (cachedVoRec) break;
+          }
+          if (!cachedVoRec && !ctx?.stanzaId && this.lastViewOnceRecordGlobal) {
+            cachedVoRec = this.lastViewOnceRecordGlobal;
+          }
+          if (cachedVoRec && (!ctx?.stanzaId || cachedVoRec.msgId === ctx.stanzaId)) {
+            triedStrategies.push('latest-chat-vo-vault');
+            if (await sendMatchedRecord(cachedVoRec)) {
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
+            }
+          }
+
+          let cachedVoMsg: WAMessage | undefined;
+          for (const a of aliases) {
+            cachedVoMsg = this.lastViewOnceByChat.get(a);
+            if (cachedVoMsg) break;
+          }
+          if (!cachedVoMsg && !ctx?.stanzaId && this.lastViewOnceGlobal) {
+            cachedVoMsg = this.lastViewOnceGlobal;
+          }
+          if (cachedVoMsg && (!ctx?.stanzaId || cachedVoMsg.key?.id === ctx.stanzaId)) {
+            triedStrategies.push('latest-chat-vo-raw');
+            if (await this.unwrapViewOnce(cachedVoMsg, destJid, openCaption, quoteForDest, sendOpts)) {
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
+            }
+          }
+        }
+
         const enableHint =
           this.antivvConfig.mode === 'off'
-            ? `\n• Tip: Enable \`${p}antivv vv\` (silent save) or \`${p}antivv p\` (auto-forward to DM) so future View-Once media is captured automatically.`
+            ? `\n• Tip: Enable \`${p}antivv vv\` (silent save) or \`${p}antivv p\` (auto-forward to DM) so future View-Once media is captured immediately on arrival.`
             : '';
+        const traceLine =
+          triedStrategies.length > 0 ? `\n• *Methods Tried:* \`${triedStrategies.join(' → ')}\`` : '';
 
         if (ctx?.stanzaId && this.unavailableViewOnceIds.has(ctx.stanzaId)) {
           const linkedPlatform = this.getLinkedPlatform() || 'unknown';
           const isWebSession = this.companionMode === 'web';
           const modeAdvice = isWebSession
             ? `\n• *Linked As:* *Ubuntu (Chrome)* (platform: \`${linkedPlatform}\`)\n• *Why:* WhatsApp's servers stripped the media key (\`unavailable type="view_once"\`) because this session is linked as Web Chrome instead of an Android Companion.\n• *How to Fix:* Click *Unlink Device* on the Connect tab and re-pair via *QR Code → Android (.vv)* (or *WA Business* if you use WhatsApp Business) so WhatsApp sends View-Once keys.`
-            : `\n• *Linked As:* *${this.getCompanionLabel(this.companionMode)}* (platform: \`${linkedPlatform}\`)\n• WhatsApp's servers withheld View-Once keys for this message and the phone did not return a PDO resend. Reply to a fresh incoming View-Once before opening it on your phone (if you linked earlier under Ubuntu/Chrome or Safari, click *Unlink Device* and re-pair once).`;
-          return `🔓 *View-Once Extractor (${p}${cmd})*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.${modeAdvice}${enableHint}`;
+            : `\n• *Linked As:* *${this.getCompanionLabel(this.companionMode)}* (platform: \`${linkedPlatform}\`)\n• WhatsApp's servers withheld View-Once keys for this message and the phone did not return a PDO resend. Keep the phone unlocked/online when new View-Once media arrives (if you linked earlier under Chrome/Ubuntu, *Unlink Device* and re-pair once in Android mode).`;
+          return `🔓 *View-Once Extractor (${p}${cmd})*\nTried all recovery paths but WhatsApp withheld the encryption key (\`view_once_unavailable\`) and the phone did not return a PDO resend.${traceLine}${modeAdvice}${enableHint}`;
         }
 
         if (directQuoted && (quotedMissingMediaPayload || this.lastVvDiagnostic)) {
           const reason = quotedMissingMediaPayload
-            ? 'media keys were unavailable on that quoted preview and PDO resend timed out'
+            ? 'WhatsApp stripped mediaKey/directPath from the quoted preview and PDO resend timed out'
             : this.lastVvDiagnostic;
-          return `🔓 *View-Once Extractor (${p}${cmd})*\nCould not unlock that media (${reason}).${enableHint}`;
+          return `🔓 *View-Once Extractor (${p}${cmd})*\nTried all available unlock paths (${reason}).${traceLine}${enableHint}`;
         }
       }
 
       if (isVv3) return `Reply to media with ${p}vv3 (or ${p}save)`;
       if (isVv2) return `Reply to a view once photo/video/audio with ${p}vv2`;
-      return `Reply to a view once photo/video/audio with ${p}vv [optional number/jid]\n• \`${p}vv2\` — Send privately to your DM\n• \`${p}vv3\` / \`${p}save\` — Save media as file to your DM\n• \`${p}antivv list\` — View Anti-VV mode, scope & filters`;
+      return `Reply to a view once photo/video/audio with ${p}vv or ${p}unlock [optional number/jid]\n• \`${p}unlock\` — Run every View-Once unlock strategy in cascade\n• \`${p}vv2\` — Send privately to your DM\n• \`${p}vv3\` / \`${p}save\` — Save media as file to your DM\n• \`${p}antivv list\` — View Anti-VV mode, scope & filters`;
     }
 
     if (cmd === 'antivv' || cmd === 'antiviewonce') {
@@ -5253,7 +5577,7 @@ export class WhatsAppBotManager {
       return `🎬 *${outcome.title}*\n${outcome.summary}${linkList ? `\n\n${linkList}` : ''}`;
     }
 
-    // Smart Browser Media Shortcut: if .browse/.open gets a TikTok or direct MP4/MP3 link, deliver real media directly!
+    // Smart Browser Media & Task Router: handle .Example.com use (example) and (example) to do X, or media links directly!
     if (cmd === 'browse' || cmd === 'open' || cmd === 'url' || cmd === 'web') {
       const linkUrls = extractUrlsFromText(args);
       const primaryUrl = linkUrls[0];
@@ -5264,7 +5588,14 @@ export class WhatsAppBotManager {
         if (/\.(?:mp3|m4a|ogg|wav)(?:\?|$)/i.test(primaryUrl)) {
           return this.processIncomingText(chatId, `${p}play ${primaryUrl}`, senderName, senderId, forceAiFallback, rawMsg, true, meta, wireJid);
         }
-        const focus = args.replace(primaryUrl, '').replace(primaryUrl.replace(/^https?:\/\//i, ''), '').trim();
+        const bareDomainOrPath = primaryUrl.replace(/^https?:\/\//i, '');
+        const escFull = primaryUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const escBare = bareDomainOrPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const focus = args
+          .replace(new RegExp(escFull, 'i'), ' ')
+          .replace(new RegExp(escBare, 'i'), ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
         return openAnyLink(primaryUrl, focus);
       }
     }

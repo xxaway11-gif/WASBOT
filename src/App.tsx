@@ -1,7 +1,9 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import type {
   ActiveTab,
+  BotTemplateType,
   CompanionMode,
+  FleetBotPublicState,
   KeepAliveStatus,
   MultiplayerRoomPublic,
   SystemMetrics,
@@ -12,6 +14,7 @@ import { GAMES_CATALOG } from '../shared/gamesCatalog';
 import { HeroAuthPage } from './components/HeroAuthPage';
 import { OverviewPanel } from './components/OverviewPanel';
 import { ConnectPanel } from './components/ConnectPanel';
+import { DeployBotsPanel } from './components/DeployBotsPanel';
 import { GamesArcadePanel } from './components/GamesArcadePanel';
 import { GeminiBotPanel } from './components/GeminiBotPanel';
 import { KeepAlivePanel } from './components/KeepAlivePanel';
@@ -23,6 +26,7 @@ import {
   LogOut,
   Moon,
   QrCode,
+  Server,
   Sun,
 } from 'lucide-react';
 
@@ -76,6 +80,7 @@ export default function App() {
   const [keepAlive, setKeepAlive] = useState<KeepAliveStatus>(INITIAL_KEEPALIVE);
   const [system, setSystem] = useState<SystemMetrics>(INITIAL_SYSTEM);
   const [multiplayerRooms, setMultiplayerRooms] = useState<MultiplayerRoomPublic[]>([]);
+  const [fleetBots, setFleetBots] = useState<FleetBotPublicState[]>([]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -91,10 +96,12 @@ export default function App() {
         whatsapp: WhatsAppPublicState;
         keepAlive: KeepAliveStatus;
         system: SystemMetrics;
+        fleetBots?: FleetBotPublicState[];
       };
       if (data.whatsapp) setWhatsapp(data.whatsapp);
       if (data.keepAlive) setKeepAlive(data.keepAlive);
       if (data.system) setSystem(data.system);
+      if (Array.isArray(data.fleetBots)) setFleetBots(data.fleetBots);
     } catch {
       // Transient startup network error
     }
@@ -137,16 +144,24 @@ export default function App() {
               whatsapp: WhatsAppPublicState;
               keepAlive: KeepAliveStatus;
               multiplayerRooms?: MultiplayerRoomPublic[];
+              fleetBots?: FleetBotPublicState[];
             };
             setWhatsapp(p.whatsapp);
             setKeepAlive(p.keepAlive);
             if (Array.isArray(p.multiplayerRooms)) {
               setMultiplayerRooms(p.multiplayerRooms);
             }
+            if (Array.isArray(p.fleetBots)) {
+              setFleetBots(p.fleetBots);
+            }
           } else if (msg.event === 'whatsapp:update') {
             setWhatsapp(msg.payload as WhatsAppPublicState);
           } else if (msg.event === 'keepalive:update') {
             setKeepAlive(msg.payload as KeepAliveStatus);
+          } else if (msg.event === 'fleet:update') {
+            if (Array.isArray(msg.payload)) {
+              setFleetBots(msg.payload as FleetBotPublicState[]);
+            }
           } else if (msg.event === 'multiplayer:update') {
             const updated = msg.payload as MultiplayerRoomPublic;
             setMultiplayerRooms((prev) => {
@@ -334,13 +349,125 @@ export default function App() {
     setWhatsapp(data.state);
   };
 
+  const fleetRequest = async <T,>(
+    url: string,
+    opts?: { method?: string; body?: Record<string, unknown> }
+  ): Promise<T> => {
+    const res = await fetch(url, {
+      method: opts?.method || 'POST',
+      credentials: 'include',
+      headers: {
+        ...(opts?.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+      },
+      body: opts?.body ? JSON.stringify(opts.body) : undefined,
+    });
+    const data = (await res.json()) as T & { ok?: boolean; error?: string; bots?: FleetBotPublicState[] };
+    if (res.status === 401) {
+      setAuthToken(null);
+      setCurrentUser(null);
+      throw new Error(data.error || 'Session expired. Please login again.');
+    }
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || 'Fleet request failed');
+    }
+    if (Array.isArray(data.bots)) {
+      setFleetBots(data.bots);
+    }
+    return data;
+  };
+
+  const handleDeployBot = async (input: {
+    name: string;
+    template: BotTemplateType;
+    sessionId: string;
+    prefix: string;
+    botMode: 'public' | 'private';
+    companionMode: CompanionMode;
+    geminiAutoReply: boolean;
+    geminiSystemPrompt: string;
+  }): Promise<FleetBotPublicState> => {
+    const data = await fleetRequest<{ bot: FleetBotPublicState }>('/api/fleet/deploy', {
+      method: 'POST',
+      body: input,
+    });
+    return data.bot;
+  };
+
+  const handleStartFleetBot = async (id: string) => {
+    await fleetRequest(`/api/fleet/${encodeURIComponent(id)}/start`);
+  };
+
+  const handleStopFleetBot = async (id: string) => {
+    await fleetRequest(`/api/fleet/${encodeURIComponent(id)}/stop`);
+  };
+
+  const handleConnectFleetQR = async (id: string, companionMode?: CompanionMode) => {
+    await fleetRequest(`/api/fleet/${encodeURIComponent(id)}/connect-qr`, {
+      body: companionMode ? { companionMode } : undefined,
+    });
+  };
+
+  const handleConnectFleetPhone = async (
+    id: string,
+    phoneNumber: string,
+    companionMode?: CompanionMode
+  ) => {
+    await fleetRequest(`/api/fleet/${encodeURIComponent(id)}/connect-phone`, {
+      body: { phoneNumber, ...(companionMode ? { companionMode } : {}) },
+    });
+  };
+
+  const handleRestoreFleetSession = async (id: string, sessionId: string) => {
+    await fleetRequest(`/api/fleet/${encodeURIComponent(id)}/session/restore`, {
+      body: { sessionId },
+    });
+  };
+
+  const handleExportFleetSession = async (id: string): Promise<string> => {
+    const data = await fleetRequest<{ sessionId: string }>(
+      `/api/fleet/${encodeURIComponent(id)}/session`,
+      { method: 'GET' }
+    );
+    return data.sessionId;
+  };
+
+  const handleUpdateFleetSettings = async (
+    id: string,
+    opts: {
+      prefix?: string;
+      botMode?: 'public' | 'private';
+      companionMode?: CompanionMode;
+      geminiAutoReply?: boolean;
+    }
+  ) => {
+    await fleetRequest(`/api/fleet/${encodeURIComponent(id)}/settings`, {
+      body: opts,
+    });
+  };
+
+  const handleRunFleetCommand = async (id: string, command: string): Promise<string> => {
+    const data = await fleetRequest<{ reply: string }>(
+      `/api/fleet/${encodeURIComponent(id)}/command`,
+      { body: { command } }
+    );
+    return data.reply;
+  };
+
+  const handleDeleteFleetBot = async (id: string) => {
+    await fleetRequest(`/api/fleet/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  };
+
   const navItems: Array<{ id: ActiveTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Overview', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'connect', label: 'Connect', icon: <QrCode className="w-4 h-4" /> },
+    { id: 'deploy', label: 'Deploy Bots', icon: <Server className="w-4 h-4" /> },
     { id: 'games', label: 'Games', icon: <Gamepad2 className="w-4 h-4" /> },
     { id: 'gemini', label: 'Gemini AI', icon: <Bot className="w-4 h-4" /> },
     { id: 'keepalive', label: 'Keep-Alive', icon: <Activity className="w-4 h-4" /> },
   ];
+
+  const topNavItems = navItems.slice(0, 5);
 
   if (!currentUser) {
     return (
@@ -366,7 +493,7 @@ export default function App() {
           </button>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-            {navItems.map((item) => (
+            {topNavItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -457,6 +584,12 @@ export default function App() {
                 <span className="font-medium capitalize">{whatsapp.connectionState.replace('_', ' ')}</span>
               </div>
               <div className="flex justify-between">
+                <span className="text-slate-500">Bot Fleet</span>
+                <span className="font-medium">
+                  {fleetBots.filter((b) => b.connectionState === 'connected').length}/{fleetBots.length}
+                </span>
+              </div>
+              <div className="flex justify-between">
                 <span className="text-slate-500">Keep-Alive</span>
                 <span className="font-medium">{keepAlive.enabled ? `${keepAlive.intervalMinutes}m` : 'Off'}</span>
               </div>
@@ -511,6 +644,22 @@ export default function App() {
               onUpdateSettings={handleUpdateSettings}
               onExportSession={handleExportSession}
               onRestoreSession={handleRestoreSession}
+              onOpenDeployBots={() => setActiveTab('deploy')}
+            />
+          )}
+          {activeTab === 'deploy' && (
+            <DeployBotsPanel
+              bots={fleetBots}
+              onDeployBot={handleDeployBot}
+              onStartBot={handleStartFleetBot}
+              onStopBot={handleStopFleetBot}
+              onConnectBotQR={handleConnectFleetQR}
+              onConnectBotPhone={handleConnectFleetPhone}
+              onRestoreBotSession={handleRestoreFleetSession}
+              onExportBotSession={handleExportFleetSession}
+              onUpdateBotSettings={handleUpdateFleetSettings}
+              onRunBotCommand={handleRunFleetCommand}
+              onDeleteBot={handleDeleteFleetBot}
             />
           )}
           {activeTab === 'games' && (

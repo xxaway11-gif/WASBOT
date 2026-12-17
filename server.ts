@@ -15,6 +15,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { KeepAliveEngine } from './server/keepAlive.ts';
 import { WhatsAppBotManager, type CompanionMode } from './server/whatsappManager.ts';
+import { BotFleetManager, type BotTemplateType } from './server/botFleetManager.ts';
 import { askGemini } from './server/geminiService.ts';
 import {
   GAMES_CATALOG,
@@ -101,6 +102,10 @@ async function bootstrap() {
     }
   );
 
+  const fleetManager = new BotFleetManager((bots) => {
+    broadcast('fleet:update', bots);
+  });
+
   wss.on('connection', (ws) => {
     ws.send(
       JSON.stringify({
@@ -109,6 +114,7 @@ async function bootstrap() {
           whatsapp: botManager.getPublicState(),
           keepAlive: keepAlive.getStatus(),
           multiplayerRooms: listWebMultiplayerRooms(),
+          fleetBots: fleetManager.listBots(),
         },
       })
     );
@@ -129,6 +135,7 @@ async function bootstrap() {
       memoryMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
       whatsappState: botManager.getPublicState().connectionState,
       keepAliveEnabled: keepAlive.getStatus().enabled,
+      fleetCount: fleetManager.listBots().length,
       timestamp: new Date().toISOString(),
     });
   });
@@ -144,6 +151,7 @@ async function bootstrap() {
     res.json({
       whatsapp: botManager.getPublicState(),
       keepAlive: keepAlive.getStatus(),
+      fleetBots: fleetManager.listBots(),
       system: {
         uptimeSec: Math.round(process.uptime()),
         rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
@@ -519,6 +527,166 @@ async function bootstrap() {
     res.json({ ok: true, diag: botManager.getVvDiagnostics() });
   });
 
+  // Multi-Bot Fleet Hosting Routes (Deploy Levanter, WASBOT & Custom Session ID bots)
+  app.get('/api/fleet', (_req, res) => {
+    res.json({ ok: true, bots: fleetManager.listBots() });
+  });
+
+  app.post('/api/fleet/deploy', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const name = typeof req.body?.name === 'string' ? req.body.name : '';
+      const rawTemplate = typeof req.body?.template === 'string' ? req.body.template : 'levanter';
+      const template: BotTemplateType =
+        rawTemplate === 'wasbot' || rawTemplate === 'custom' ? rawTemplate : 'levanter';
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
+      const prefix = typeof req.body?.prefix === 'string' ? req.body.prefix : '.';
+      const botMode = req.body?.botMode === 'public' ? 'public' : 'private';
+      const companionMode = parseCompanionMode(req.body?.companionMode);
+      const geminiAutoReply = Boolean(req.body?.geminiAutoReply);
+      const geminiSystemPrompt =
+        typeof req.body?.geminiSystemPrompt === 'string' ? req.body.geminiSystemPrompt : undefined;
+
+      const bot = await fleetManager.deployBot({
+        name,
+        template,
+        sessionId,
+        prefix,
+        botMode,
+        companionMode,
+        geminiAutoReply,
+        geminiSystemPrompt,
+        createdBy: user.displayName,
+      });
+      res.status(201).json({ ok: true, bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to deploy bot',
+      });
+    }
+  });
+
+  app.post('/api/fleet/:id/start', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const bot = await fleetManager.startBot(String(req.params.id || ''));
+      res.json({ ok: true, bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Start failed' });
+    }
+  });
+
+  app.post('/api/fleet/:id/stop', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const bot = await fleetManager.stopBot(String(req.params.id || ''));
+      res.json({ ok: true, bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Stop failed' });
+    }
+  });
+
+  app.post('/api/fleet/:id/connect-qr', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const companionMode = req.body?.companionMode
+        ? parseCompanionMode(req.body.companionMode)
+        : undefined;
+      const bot = await fleetManager.connectBotQR(String(req.params.id || ''), companionMode);
+      res.json({ ok: true, bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'QR start failed' });
+    }
+  });
+
+  app.post('/api/fleet/:id/connect-phone', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
+      const companionMode = req.body?.companionMode
+        ? parseCompanionMode(req.body.companionMode)
+        : undefined;
+      const bot = await fleetManager.connectBotPhone(
+        String(req.params.id || ''),
+        phoneNumber,
+        companionMode
+      );
+      res.json({ ok: true, bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Pairing failed' });
+    }
+  });
+
+  app.post('/api/fleet/:id/session/restore', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId : '';
+      const bot = await fleetManager.restoreBotSession(String(req.params.id || ''), sessionId);
+      res.json({ ok: true, bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Restore failed' });
+    }
+  });
+
+  app.get('/api/fleet/:id/session', (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const sessionId = fleetManager.exportBotSession(String(req.params.id || ''));
+      res.json({ ok: true, sessionId });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'No session available' });
+    }
+  });
+
+  app.post('/api/fleet/:id/settings', (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const bot = fleetManager.updateBotSettings(String(req.params.id || ''), {
+        name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+        prefix: typeof req.body?.prefix === 'string' ? req.body.prefix : undefined,
+        botMode: req.body?.botMode === 'public' || req.body?.botMode === 'private' ? req.body.botMode : undefined,
+        companionMode: req.body?.companionMode ? parseCompanionMode(req.body.companionMode) : undefined,
+        geminiAutoReply: typeof req.body?.geminiAutoReply === 'boolean' ? req.body.geminiAutoReply : undefined,
+        geminiSystemPrompt: typeof req.body?.geminiSystemPrompt === 'string' ? req.body.geminiSystemPrompt : undefined,
+      });
+      res.json({ ok: true, bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Update failed' });
+    }
+  });
+
+  app.post('/api/fleet/:id/command', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const command = typeof req.body?.command === 'string' ? req.body.command : '';
+      const result = await fleetManager.runBotCommand(String(req.params.id || ''), command);
+      res.json({ ok: true, reply: result.reply, bot: result.bot, bots: fleetManager.listBots() });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Command error' });
+    }
+  });
+
+  app.delete('/api/fleet/:id', async (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    try {
+      const bots = await fleetManager.deleteBot(String(req.params.id || ''));
+      res.json({ ok: true, bots });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Delete failed' });
+    }
+  });
+
   // Plugins & Bot Config Routes
   app.post('/api/plugins/:id/toggle', (req, res) => {
     const id = String(req.params.id || '');
@@ -715,11 +883,16 @@ async function bootstrap() {
     void botManager.autoBootSession().catch((err) => {
       console.warn('[WASBOT] Auto-boot session warning:', err instanceof Error ? err.message : err);
     });
+    void fleetManager.autoBootFleet().catch((err) => {
+      console.warn('[WASBOT] Fleet auto-boot warning:', err instanceof Error ? err.message : err);
+    });
   });
 
   const shutdown = () => {
     keepAlive.stop();
-    void botManager.shutdownGracefully().finally(() => process.exit(0));
+    void Promise.all([botManager.shutdownGracefully(), fleetManager.shutdownAll()]).finally(() =>
+      process.exit(0)
+    );
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

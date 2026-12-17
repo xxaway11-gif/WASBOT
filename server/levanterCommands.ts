@@ -210,7 +210,7 @@ _Universal Adapter: use \`${prefix}\`, \`!\`, \`#\`, \`/\`, \`$\`, \`%\`, \`&\`,
 • \`${prefix}setgametimer <sec>\` · \`${prefix}setcountdown <sec>\` — Timer & lobby controls
 
 🛡️ *3. Privacy, Anti-VV, Anti-Block & Chat Sync*
-• \`${prefix}vv\` / \`${prefix}vv2\` / \`${prefix}vv3\` (\`${prefix}save\`) / \`${prefix}antivv p|g|off\` — Unlock & save View-Once
+• \`${prefix}vv\` / \`${prefix}unlock\` / \`${prefix}vv2\` / \`${prefix}vv3\` (\`${prefix}save\`) / \`${prefix}antivv p|g|off\` — Unlock & save View-Once
 • \`${prefix}antiviewdelettext\` / \`${prefix}restoredelettext\` / \`${prefix}antirestordeletedvoicenote\` / \`${prefix}antirestordeletedvideo\`
 • \`${prefix}antiunblockself\` / \`${prefix}antoldchatsync\` / \`${prefix}antnewchatsync\` / \`${prefix}antrestoralldeletedchatandsync\`
 • \`${prefix}block\` / \`${prefix}unblock\` · \`${prefix}getjids\` · \`${prefix}broadcast\` · \`${prefix}forward\`

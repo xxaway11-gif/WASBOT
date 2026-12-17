@@ -41,7 +41,7 @@ export function levenshtein(a: string, b: string): number {
 }
 
 const ADAPTER_CORE_COMMANDS = [
-  'menu', 'vv', 'vv2', 'vv3', 'antivv', 'kick', 'add', 'promote', 'demote', 'tagall', 'hidetag',
+  'menu', 'vv', 'unlock', 'vv2', 'vv3', 'antivv', 'kick', 'add', 'promote', 'demote', 'tagall', 'hidetag',
   'sticker', 'play', 'song', 'music', 'mp3', 'mp4', 'video', 'tiktok', 'instagram', 'ytmp3', 'ytmp4',
   'dl', 'media', 'ai', 'm', 'b', 'ping', 'runtime', 'owner', 'antilink', 'antidelete', 'welcome',
   'group', 'public', 'self', 'restart', 'bc', 'toimg', 'removebg', 'imagine', 'browse', 'open',
@@ -58,7 +58,7 @@ const KNOWN_COMMANDS_FOR_FUZZY: string[] = (() => {
     'generate', 'creategame', 'setup', 'skip', 'nextgame', 'next', 'prevgame', 'prev', 'rematch', 'replay', 'hint', 'clue', 'board', 'showboard', 'snake', 'snack', 'ttt', 'football', 'dicecasino',
     'wordcross', 'spelling', '2048', 'mine', 'wcg', 'guess', 'trivia', 'math', 'hangman', 'wordle', 'rps',
     'miner', 'goldminer', 'aircraft', 'jet', 'plane', 'fighter',
-    'vb', 'antivvoicenote', 'antivvideo', 'antiviewdelettext', 'viewdelettext',
+    'vb', 'vvunlock', 'unviewonce', 'reveal', 'antivvoicenote', 'antivvideo', 'antiviewdelettext', 'viewdelettext',
     'showdeletedchats', 'shoulddeletedtext', 'restoredelettext', 'antirestordeletedchat',
     'antirestordeletedvoicenote', 'antirestordeletedvideo', 'antirestoredeletedsticker',
     'antiunblockself', 'anticannotblockme', 'antusercannotblockme',
@@ -127,6 +127,10 @@ export function findClosestCommand(rawCmd: string): string | null {
     antviewonce: 'antivv',
     antiviewonce: 'antivv',
     viewonce: 'vv',
+    unlok: 'unlock',
+    unlcok: 'unlock',
+    vvunlock: 'unlock',
+    unviewonce: 'unlock',
     vb: 'vv',
     snak: 'snake',
     snakes: 'snake',
@@ -531,16 +535,22 @@ export function understandNaturalCommand(
     }
   }
 
-  // Any URL inside message (direct link or sentence asking to open/download it)
-  const urlInside = trimmed.match(/(?:https?:\/\/\S+|www\.\S+\.\S+)/i)?.[0];
+  // Any URL or domain inside message (direct link or sentence asking to open/browse & perform a task)
+  const rawDomainOrUrl =
+    trimmed.match(/(?:https?:\/\/[^\s<>"'`()]+|www\.[^\s<>"'`()]+|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|io|ai|ng|co|uk|dev|app|info|edu|gov|tv|me|fm|xyz|gg|ly|be|to|cc)(?:\/[^\s<>"'`]*)?)/i)?.[0];
+  const urlInside = rawDomainOrUrl ? rawDomainOrUrl.replace(/[),.;!?]+$/, '') : undefined;
   if (!hasActiveGame && urlInside) {
-    if (/(?:download|dl|video|mp4|tiktok|reel|clip)/i.test(low) || /tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com|\.(?:mp4|mov|webm)(?:\?|$)/i.test(urlInside)) {
+    if (/tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com|\.(?:mp4|mov|webm)(?:\?|$)/i.test(urlInside) || /\b(?:download|dl|video|mp4|tiktok|reel|clip)\b/i.test(low)) {
       return { cmd: 'video', args: urlInside };
     }
-    if (/(?:song|music|mp3|audio|listen)/i.test(low) || /\.(?:mp3|m4a|ogg|wav)(?:\?|$)/i.test(urlInside)) {
+    if (/\.(?:mp3|m4a|ogg|wav)(?:\?|$)/i.test(urlInside) || /\b(?:song|music|mp3|audio)\b/i.test(low)) {
       return { cmd: 'play', args: urlInside };
     }
-    const extraFocus = trimmed.replace(urlInside, '').replace(/\b(?:open|browse|visit|check|read|this|link|page|website|url|please)\b/gi, '').trim();
+    const extraFocus = trimmed
+      .replace(new RegExp(`\\.?${urlInside.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}`, 'i'), ' ')
+      .replace(/^\s*(?:please\s+)?(?:go\s+to|open|browse|browser|visit|navigate\s+to)\s+(?:the\s+)?(?:link|url|site|website|page)?\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     return { cmd: 'browse', args: extraFocus ? `${urlInside} ${extraFocus}` : urlInside };
   }
   if (!hasActiveGame && ctx?.hasLastUrl && /^(?:open|browse|read|check)\s+(?:that\s+|the\s+)?(?:link|url|site|page|it)\b/i.test(low)) {

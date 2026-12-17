@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { CompanionMode, WhatsAppPublicState } from '../types/wasbot';
-import { QrCode, Smartphone, Unplug, KeyRound, Copy, Check, RefreshCw } from 'lucide-react';
+import { QrCode, Smartphone, Unplug, KeyRound, Copy, Check, RefreshCw, Server } from 'lucide-react';
 
 interface ConnectPanelProps {
   whatsapp: WhatsAppPublicState;
@@ -10,6 +10,7 @@ interface ConnectPanelProps {
   onUpdateSettings: (opts: { prefix?: string; botMode?: 'public' | 'private'; afkReason?: string | null }) => Promise<void>;
   onExportSession: () => Promise<string>;
   onRestoreSession: (sessionId: string) => Promise<void>;
+  onOpenDeployBots?: () => void;
 }
 
 export const ConnectPanel: React.FC<ConnectPanelProps> = ({
@@ -20,6 +21,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
   onUpdateSettings,
   onExportSession,
   onRestoreSession,
+  onOpenDeployBots,
 }) => {
   const [method, setMethod] = useState<'qr' | 'phone' | 'session'>('qr');
   const [companionMode, setCompanionMode] = useState<CompanionMode>('android');
@@ -102,16 +104,28 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
           </p>
         </div>
 
-        {whatsapp.connectionState === 'connected' && (
-          <button
-            type="button"
-            onClick={() => void onDisconnect()}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-semibold cursor-pointer whitespace-nowrap"
-          >
-            <Unplug className="w-4 h-4" />
-            Unlink Device
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenDeployBots && (
+            <button
+              type="button"
+              onClick={onOpenDeployBots}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Server className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              Deploy Another Bot
+            </button>
+          )}
+          {whatsapp.connectionState === 'connected' && (
+            <button
+              type="button"
+              onClick={() => void onDisconnect()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-red-500/40 text-red-600 dark:text-red-400 hover:bg-red-500/10 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Unplug className="w-4 h-4" />
+              Unlink Device
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

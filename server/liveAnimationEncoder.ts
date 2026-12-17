@@ -24,7 +24,14 @@ let cachedFontConfig: ResvgRenderOptions['font'] | undefined;
 export async function resolveFfmpegBinary(): Promise<string | null> {
   if (cachedFfmpegPath !== undefined) return cachedFfmpegPath;
 
-  // Prefer bundled ffmpeg-static if present (works everywhere including Render Node runtime)
+  try {
+    await execFileAsync('ffmpeg', ['-version'], { timeout: 3000 });
+    cachedFfmpegPath = 'ffmpeg';
+    return cachedFfmpegPath;
+  } catch {
+    // Fall back to bundled ffmpeg-static
+  }
+
   try {
     const staticPath = require('ffmpeg-static') as string | null | undefined;
     if (typeof staticPath === 'string' && staticPath.trim() && fs.existsSync(staticPath)) {
@@ -32,17 +39,11 @@ export async function resolveFfmpegBinary(): Promise<string | null> {
       return cachedFfmpegPath;
     }
   } catch {
-    // Try system ffmpeg below
+    // No ffmpeg found
   }
 
-  try {
-    await execFileAsync('ffmpeg', ['-version'], { timeout: 3000 });
-    cachedFfmpegPath = 'ffmpeg';
-    return cachedFfmpegPath;
-  } catch {
-    cachedFfmpegPath = null;
-    return null;
-  }
+  cachedFfmpegPath = null;
+  return null;
 }
 
 export function resolveResvgFontOptions(): ResvgRenderOptions['font'] {
