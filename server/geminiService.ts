@@ -37,6 +37,61 @@ export interface GeminiRequestOptions {
   timeoutMs?: number;
   conversational?: boolean;
   senderName?: string;
+  useSearchGrounding?: boolean;
+  useUrlContext?: boolean;
+  includeSources?: boolean;
+}
+
+function buildGroundingTools(
+  prompt: string,
+  options: GeminiRequestOptions
+): Array<{ type: 'google_search' } | { type: 'url_context' }> | undefined {
+  if (options.imageBase64) return undefined;
+  const hasUrl = /https?:\/\/|www\.|\.[a-z]{2,8}(\/|$)/i.test(prompt);
+  const enableSearch = options.useSearchGrounding ?? (Boolean(options.conversational) || hasUrl);
+  const enableUrl = options.useUrlContext ?? hasUrl;
+  const tools: Array<{ type: 'google_search' } | { type: 'url_context' }> = [];
+  if (enableSearch) tools.push({ type: 'google_search' });
+  if (enableUrl) tools.push({ type: 'url_context' });
+  return tools.length > 0 ? tools : undefined;
+}
+
+function extractCitationSources(interaction: {
+  steps?: Array<{
+    type?: string;
+    content?: Array<{
+      type?: string;
+      annotations?: Array<{ type?: string; url?: string; title?: string }>;
+    }>;
+  }>;
+}): Array<{ url: string; title?: string }> {
+  const seen = new Set<string>();
+  const sources: Array<{ url: string; title?: string }> = [];
+  for (const step of interaction.steps ?? []) {
+    if (step.type !== 'model_output') continue;
+    for (const block of step.content ?? []) {
+      if (block.type !== 'text') continue;
+      for (const ann of block.annotations ?? []) {
+        if (ann.type === 'url_citation' && ann.url && !seen.has(ann.url)) {
+          seen.add(ann.url);
+          sources.push({ url: ann.url, title: ann.title });
+        }
+      }
+    }
+  }
+  return sources;
+}
+
+function formatWithOptionalSources(
+  outText: string,
+  sources: Array<{ url: string; title?: string }>,
+  includeSources = true
+): string {
+  if (!includeSources || sources.length === 0) return outText;
+  const unseen = sources.filter((s) => !outText.includes(s.url)).slice(0, 3);
+  if (unseen.length === 0) return outText;
+  const lines = unseen.map((s) => `• ${s.title ? `${s.title}: ` : ''}${s.url}`).join('\n');
+  return `${outText}\n\n🔗 *Sources:*\n${lines}`;
 }
 
 async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -140,6 +195,8 @@ export async function askGemini(
       };
     }
 
+    const tools = buildGroundingTools(cleanPrompt, options);
+
     if (options.history && options.history.length > 0) {
       const steps = [
         ...options.history.slice(-10).map((m) =>
@@ -155,14 +212,18 @@ export async function askGemini(
             model: MODEL_ID,
             system_instruction: systemInstruction,
             generation_config: { thinking_level: 'low' },
+            ...(tools ? { tools } : {}),
             store: false,
             input: steps,
           })
         )
       );
       const outText = (interaction.output_text || '').trim();
+      const sources = extractCitationSources(interaction);
       return {
-        text: outText || 'Could you rephrase that for me?',
+        text: outText
+          ? formatWithOptionalSources(outText, sources, options.includeSources !== false)
+          : 'Could you rephrase that for me?',
         model: MODEL_ID,
       };
     }
@@ -173,15 +234,19 @@ export async function askGemini(
           model: MODEL_ID,
           system_instruction: systemInstruction,
           generation_config: { thinking_level: 'low' },
+          ...(tools ? { tools } : {}),
           store: false,
           input: cleanPrompt,
         })
       )
     );
     const outText = (interaction.output_text || '').trim();
+    const sources = extractCitationSources(interaction);
 
     return {
-      text: outText || 'No response returned by Gemini.',
+      text: outText
+        ? formatWithOptionalSources(outText, sources, options.includeSources !== false)
+        : 'No response returned by Gemini.',
       model: MODEL_ID,
     };
   } catch (err) {

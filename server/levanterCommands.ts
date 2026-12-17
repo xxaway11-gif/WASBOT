@@ -15,7 +15,9 @@ import {
   fetchLiveNews,
   fetchLiveWeather,
   fetchLiveWiki,
+  openAnyLink,
 } from './webBrowserService.ts';
+import { extractUrlsFromText } from './mediaDownloaderService.ts';
 
 interface ChatMemoryStore {
   budgets: Array<{ amount: number; note: string }>;
@@ -190,29 +192,27 @@ export function renderLevanterMenu(prefix: string, filterArg: string): string {
 
   if (!q) {
     return `🚀 *WASBOT.io FULL MENU (${ALL_CAPABILITIES.length.toLocaleString()}+ Commands)*
-_Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
+_Universal Adapter: use \`${prefix}\`, \`!\`, \`#\`, \`/\`, \`$\`, \`%\`, \`&\`, or talk naturally in English / Pidgin!_
 
-⚡ *1. Core Bot, Natural Chat (.m) & Chat Tools*
-• \`${prefix}m <anything>\` — Chat naturally or ask the bot to do anything
-• \`${prefix}alive\` — Bot status, RAM, uptime, Offline Brain & Keep-Alive
-• \`${prefix}offline [on|off]\` — Force 100% local Offline Smart Brain mode
-• \`${prefix}clear\` / \`${prefix}clearchat\` — Clear chat messages only (keeps bot & games active)
-• \`${prefix}list\` · \`${prefix}help\` · \`${prefix}afk <reason|off>\`
+⚡ *1. Unlimited Brain, Media Downloader & Web Browser*
+• \`${prefix}play <song or link>\` — Download & play music MP3 in WhatsApp
+• \`${prefix}video <topic or TikTok/MP4 link>\` / \`${prefix}dl <link>\` — Download videos watermark-free
+• \`${prefix}browse <any link>\` / \`${prefix}search <topic>\` — Open any link & search the live web
+• \`learn <key> = <reply>\` — Teach the bot custom replies anytime
+• \`${prefix}m <anything>\` · \`${prefix}b <chat>\` — Natural AI & Smart Brain (or just talk in DM!)
+• \`${prefix}alive\` · \`${prefix}clear\` / \`${prefix}clearchat\` · \`${prefix}offline [on|off]\`
 
 🎮 *2. WASBOT GAMES TAB (${GAMES_CATALOG.length} Live Games)*
 • \`${prefix}games [easy|mid|hard]\` — List *ALL ${GAMES_CATALOG.length} Games* Big & Bold
-• \`${prefix}start <game> [easy|mid|hard] [skip]\` — Pre-game Setup (or skip straight in)
+• \`${prefix}start <game> [easy|mid|hard] [skip]\` · \`${prefix}rpg\` (Live 3D/2D RPG)
 • \`${prefix}random [easy|mid|hard]\` · \`${prefix}autogen [level]\` — Random or Auto-Generated Game
 • \`${prefix}mp <game>\` — *Multi-User Setup & Lobby* (\`${prefix}enter\` · \`${prefix}go\`)
-• \`${prefix}setgametimer <sec>\` · \`${prefix}offgametimer\` · \`${prefix}ongametimer\` — Turn timer controls
-• \`${prefix}setcountdown <sec>\` · \`${prefix}offcountdown\` · \`${prefix}oncountdown\` — Lobby countdown controls
-• _Snake Pro:_ Reply \`up×3\`, \`right×4\`, \`up×2 right×3\`, or \`up\`
+• \`${prefix}setgametimer <sec>\` · \`${prefix}setcountdown <sec>\` — Timer & lobby controls
 
 🛡️ *3. Privacy, Anti-VV, Anti-Block & Chat Sync*
-• \`${prefix}vv\` / \`${prefix}vv2\` / \`${prefix}vv3\` (\`${prefix}save\`) / \`${prefix}antivv on|off\` — Unlock & save View-Once photos, videos & voice notes
-• \`${prefix}antiviewdelettext\` / \`${prefix}restoredelettext\` / \`${prefix}antirestordeletedvoicenote\` / \`${prefix}antirestordeletedvideo\` / \`${prefix}antirestordeletedchatsticker\` — Auto-restore deleted texts & media
-• \`${prefix}antiunblockself\` / \`${prefix}anticannotblockme\` / \`${prefix}antusercannotblockme\` — Anti-block & self-unblock shield
-• \`${prefix}antoldchatsync\` / \`${prefix}antnewchatsync\` / \`${prefix}antsyncandrestorallchatold&new\` / \`${prefix}antrestoralldeletedchatandsync\` — Old & new chat sync
+• \`${prefix}vv\` / \`${prefix}vv2\` / \`${prefix}vv3\` (\`${prefix}save\`) / \`${prefix}antivv p|g|off\` — Unlock & save View-Once
+• \`${prefix}antiviewdelettext\` / \`${prefix}restoredelettext\` / \`${prefix}antirestordeletedvoicenote\` / \`${prefix}antirestordeletedvideo\`
+• \`${prefix}antiunblockself\` / \`${prefix}antoldchatsync\` / \`${prefix}antnewchatsync\` / \`${prefix}antrestoralldeletedchatandsync\`
 • \`${prefix}block\` / \`${prefix}unblock\` · \`${prefix}getjids\` · \`${prefix}broadcast\` · \`${prefix}forward\`
 
 📂 *4. Browse All Categories*
@@ -222,9 +222,7 @@ _Simple typing: use \`${prefix}\`, \`!\`, \`/\`, \`#\`, or skip the prefix!_
 • \`${prefix}menu tools\` — 150 Text Styles & Encoders
 • \`${prefix}menu convert\` — 180 Unit & Math Calculators
 • \`${prefix}menu fun\` — Jokes, Dice, 8-Ball & Social
-• \`${prefix}menu util\` — QR, Budget, Todo, Notes, Passwords
-
-💬 _Normal Chat & Tasks:_ Start with \`${prefix}m\` to talk naturally or ask me to do something (e.g. \`${prefix}m how are you?\`, \`${prefix}m play snake\`, \`${prefix}m weather in Lagos\`)!`;
+• \`${prefix}menu util\` — QR, Budget, Todo, Notes, Passwords`;
   }
 
   const aliasCat: Record<string, string> = {
@@ -328,7 +326,13 @@ Type \`${prefix}menu\` for all categories or \`${prefix}list\` for modules.`;
   }
   if (c === 'browse' || c === 'web' || c === 'website' || c === 'url' || (c === 'open' && trimmed && !/^(group|chat)$/i.test(trimmed))) {
     if (!trimmed) return `Usage: \`${prefix}browse https://example.com\``;
-    return browseWebPage(trimmed);
+    const urls = extractUrlsFromText(trimmed);
+    if (urls.length > 0) {
+      const url = urls[0];
+      const focus = trimmed.replace(url, '').replace(url.replace(/^https?:\/\//i, ''), '').trim();
+      return openAnyLink(url, focus);
+    }
+    return browserSearch(trimmed);
   }
   if (c === 'search' || c === 'google' || c === 'ddg' || c === 'lookup' || c === 'internet') {
     if (!trimmed) return `Usage: \`${prefix}search <query or website>\``;

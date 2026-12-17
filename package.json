@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@cacheable/node-cache": "^3.1.1",
     "@google/genai": "^3.9.0",
     "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "^4.3.3",
@@ -20,7 +21,7 @@
     "@types/three": "^0.187.0",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.1",
-    "@whiskeysockets/baileys": "^7.2.2",
+    "baileys": "git+https://bitbucket.org/lyfe00011/baileys.git",
     "cookie-parser": "^1.4.7",
     "dotenv": "^17.2.3",
     "express": "^4.21.2",

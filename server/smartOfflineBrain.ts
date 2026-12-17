@@ -21,7 +21,7 @@ export function isGeminiConfigured(): boolean {
   return Boolean((process.env.GEMINI_API_KEY || '').trim()) && !offlineModeForced;
 }
 
-function levenshtein(a: string, b: string): number {
+export function levenshtein(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
   if (m === 0) return n;
@@ -40,29 +40,37 @@ function levenshtein(a: string, b: string): number {
   return dp[n];
 }
 
+const ADAPTER_CORE_COMMANDS = [
+  'menu', 'vv', 'vv2', 'vv3', 'antivv', 'kick', 'add', 'promote', 'demote', 'tagall', 'hidetag',
+  'sticker', 'play', 'song', 'music', 'mp3', 'mp4', 'video', 'tiktok', 'instagram', 'ytmp3', 'ytmp4',
+  'dl', 'media', 'ai', 'm', 'b', 'ping', 'runtime', 'owner', 'antilink', 'antidelete', 'welcome',
+  'group', 'public', 'self', 'restart', 'bc', 'toimg', 'removebg', 'imagine', 'browse', 'open',
+  'search', 'mute', 'unmute', 'alive', 'games', 'rpg',
+];
+
 const KNOWN_COMMANDS_FOR_FUZZY: string[] = (() => {
   const set = new Set<string>([
-    'menu', 'help', 'list', 'all', 'find', 'ping', 'alive', 'status', 'vars', 'setprefix', 'mode',
+    ...ADAPTER_CORE_COMMANDS,
+    'help', 'list', 'all', 'find', 'status', 'vars', 'setprefix', 'mode',
     'uptime', 'keepalive', 'backup', 'offline', 'clearchat', 'clear', 'cls', 'wipechat',
-    'games', 'allgames', 'glist', 'arcade', 'start', 'play', 'mp', 'multi', 'lobby', 'enter', 'join',
+    'allgames', 'glist', 'arcade', 'start', 'mp', 'multi', 'lobby', 'enter', 'join',
     'go', 'begin', 'players', 'stop', 'move', 'random', 'randomgame', 'randgame', 'autogen', 'autogame',
-    'generate', 'creategame', 'setup', 'skip', 'nextgame', 'next', 'prevgame', 'prev', 'restart', 'rematch', 'replay', 'hint', 'clue', 'board', 'showboard', 'snake', 'snack', 'ttt', 'football', 'dicecasino',
+    'generate', 'creategame', 'setup', 'skip', 'nextgame', 'next', 'prevgame', 'prev', 'rematch', 'replay', 'hint', 'clue', 'board', 'showboard', 'snake', 'snack', 'ttt', 'football', 'dicecasino',
     'wordcross', 'spelling', '2048', 'mine', 'wcg', 'guess', 'trivia', 'math', 'hangman', 'wordle', 'rps',
     'miner', 'goldminer', 'aircraft', 'jet', 'plane', 'fighter',
-    'vv', 'vb', 'antivv', 'antivvoicenote', 'antivvideo', 'antiviewdelettext', 'viewdelettext',
+    'vb', 'antivvoicenote', 'antivvideo', 'antiviewdelettext', 'viewdelettext',
     'showdeletedchats', 'shoulddeletedtext', 'restoredelettext', 'antirestordeletedchat',
     'antirestordeletedvoicenote', 'antirestordeletedvideo', 'antirestoredeletedsticker',
     'antiunblockself', 'anticannotblockme', 'antusercannotblockme',
     'antoldchatsync', 'antnewchatsync', 'antsyncandrestorallchatold&new', 'antrestoralldeletedchatandsync',
     'block', 'unblock', 'broadcast', 'forward', 'getjids', 'setabout', 'setstatus',
-    'antilink', 'antifake', 'antiedit', 'antiwords', 'antigm', 'antispam', 'greetings',
-    'tagall', 'hidetag', 'warn', 'resetwarn', 'mute', 'unmute', 'kick', 'add', 'promote', 'demote',
-    'invite', 'revoke', 'poll', 'afk', 'ison', 'sticker', 'qr', 'trt', 'translate', 'calc', 'pass',
+    'antifake', 'antiedit', 'antiwords', 'antigm', 'antispam', 'greetings',
+    'warn', 'resetwarn', 'invite', 'revoke', 'poll', 'afk', 'ison', 'qr', 'trt', 'translate', 'calc', 'pass',
     'uuid', 'time', 'color', 'budget', 'todo', 'note', 'remind', 'weather', 'wiki', 'news', 'tts',
-    'browse', 'browser', 'web', 'website', 'url', 'search', 'google', 'ddg', 'lookup', 'define',
+    'browser', 'web', 'website', 'url', 'google', 'ddg', 'lookup', 'define',
     'plan', 'trip', 'travel', 'flight', 'hotel', 'shop', 'buy', 'compare', 'recommend', 'email',
     'joke', 'fact', 'quote', 'riddle', 'truth', 'dare', 'wyr', '8ball', 'flip', 'dice', 'rand', 'pick',
-    'ai', 'ask', 'gpt', 'gemini', 'motivate', 'story', 'poem', 'advice',
+    'ask', 'gpt', 'gemini', 'motivate', 'story', 'poem', 'advice', 'learn', 'download',
   ]);
   for (const cap of ALL_CAPABILITIES) {
     set.add(cap.cmd.toLowerCase());
@@ -75,11 +83,28 @@ const KNOWN_COMMANDS_FOR_FUZZY: string[] = (() => {
 
 export function findClosestCommand(rawCmd: string): string | null {
   const c = rawCmd.toLowerCase().trim();
-  if (!c || c.length < 3) return null;
-  if (KNOWN_COMMANDS_FOR_FUZZY.includes(c)) return c;
+  if (!c) return null;
 
-  // High-confidence typo corrections for common WhatsApp commands
+  // High-confidence typo & short corrections for common WhatsApp commands
   const directAliases: Record<string, string> = {
+    v: 'vv',
+    men: 'menu',
+    mneu: 'menu',
+    meun: 'menu',
+    stiker: 'sticker',
+    stikr: 'sticker',
+    tagal: 'tagall',
+    tagalll: 'tagall',
+    ply: 'play',
+    sng: 'song',
+    vid: 'video',
+    vdo: 'video',
+    tik: 'tiktok',
+    tt: 'tiktok',
+    downlod: 'dl',
+    dwnload: 'dl',
+    brwse: 'browse',
+    srch: 'search',
     clearchats: 'clearchat',
     clean: 'clearchat',
     cleanchat: 'clearchat',
@@ -147,6 +172,13 @@ export function findClosestCommand(rawCmd: string): string | null {
     redraw: 'board',
   };
   if (directAliases[c]) return directAliases[c];
+  if (KNOWN_COMMANDS_FOR_FUZZY.includes(c)) return c;
+  if (c.length < 3) return null;
+
+  const prefixOrFuzzyCore = ADAPTER_CORE_COMMANDS.find(
+    (cand) => cand.startsWith(c) || c.startsWith(cand) || levenshtein(c, cand) <= 2
+  );
+  if (prefixOrFuzzyCore) return prefixOrFuzzyCore;
 
   let bestCmd: string | null = null;
   let bestDist = Infinity;
@@ -403,9 +435,16 @@ function findGameKeywordInPhrase(text: string): GameDefinition | null {
   return null;
 }
 
+export interface NaturalIntentContext {
+  isReply?: boolean;
+  hasLastQuoted?: boolean;
+  hasLastUrl?: boolean;
+}
+
 export function understandNaturalCommand(
   rawText: string,
-  hasActiveGame: boolean
+  hasActiveGame: boolean,
+  ctx?: NaturalIntentContext
 ): InterpretedIntent | null {
   const trimmed = rawText.trim();
   if (!trimmed) return null;
@@ -418,6 +457,94 @@ export function understandNaturalCommand(
     )
   ) {
     return { cmd: 'clearchat', args: '' };
+  }
+
+  // Smart Pidgin / English Adapter Intents (without needing prefix)
+  if (/^(?:menu|help|commands|wetin\s+(?:you|u)\s+fit\s+do|show.*menu)$/i.test(low) || /\b(?:wetin\s+(?:you|u)\s+fit\s+do|show\s+(?:me\s+)?(?:the\s+)?menu)\b/i.test(low)) {
+    return { cmd: 'menu', args: '' };
+  }
+  if (/(?:who\s+is|who\s+be|who'?s)\s+(?:the\s+|your\s+)?(?:owner|admin|boss|creator|maker)\b/i.test(low)) {
+    return { cmd: 'owner', args: '' };
+  }
+  if (/\b(?:ping|are\s+you\s+there|you\s+dey|u\s+dey|bot\s+dey)\b/i.test(low)) {
+    return { cmd: 'ping', args: '' };
+  }
+  if (/^(?:hi|hello|hey|yo|sup|how\s*far|wetin\s*dey|good\s*(?:morning|afternoon|evening|night))\b[!?. ]*$/i.test(low)) {
+    return { cmd: 'greet', args: trimmed };
+  }
+  if (/^(?:thank|thanks|thank\s*you|tnx|thx|oshe|daalu|nagode|ese)\b[!?. ]*$/i.test(low)) {
+    return { cmd: 'thanks', args: trimmed };
+  }
+  if (ctx?.isReply && /(?:delete|del|remove|comot)\s+(?:the\s+|this\s+|that\s+)?(?:message|msg|this|chat)\b/i.test(low)) {
+    return { cmd: 'delete_quoted', args: '' };
+  }
+  if (
+    /(?:open|show|read|save|unlock|reveal)\s+(?:the\s+|this\s+|that\s+)?(?:view\s*once|vv|viewonce)\b/i.test(low) ||
+    low === 'vv' ||
+    ((ctx?.isReply || ctx?.hasLastQuoted) && /^(?:open|show|read|save|unlock)\s+(?:the\s+|this\s+|that\s+)?(?:photo|video|picture|pic|media|it)\b/i.test(low))
+  ) {
+    return { cmd: 'vv', args: /\b(me|dm|private)\b/i.test(low) ? 'me' : '' };
+  }
+  if (/(?:kick|remove|comot|throw\s+out)\s+(?:him|her|am|this|that|person|user|@)/i.test(low)) {
+    const mention = trimmed.match(/@(\d+)/)?.[1] || '';
+    return { cmd: 'kick', args: mention };
+  }
+  if (/(?:tag|mention)\s+(?:all|everybody|everyone|group|members)\b/i.test(low) || /\btagall\b/i.test(low)) {
+    return { cmd: 'tagall', args: '' };
+  }
+  if (/(?:make|turn|convert|do)\s+(?:this\s+|that\s+|it\s+)?(?:to\s+|into\s+)?(?:a\s+)?(?:sticker|stiker)\b/i.test(low)) {
+    return { cmd: 'sticker', args: '' };
+  }
+  if (/(?:close|lock)\s+(?:the\s+)?(?:group|gc)\b/i.test(low)) {
+    return { cmd: 'mute', args: '' };
+  }
+  if (/(?:open|unlock)\s+(?:the\s+)?(?:group|gc)\b/i.test(low)) {
+    return { cmd: 'unmute', args: '' };
+  }
+  if (/(?:antilink)\s+on\b/i.test(low)) {
+    return { cmd: 'antilink', args: 'on' };
+  }
+  if (/(?:antivv)\s+on\b/i.test(low)) {
+    return { cmd: 'antivv', args: 'on' };
+  }
+
+  // Video / Music Download Natural Intents (check before generic game "play")
+  const videoReqMatch = trimmed.match(
+    /^(?:download|get|send|fetch|dl)\s+(?:the\s+|a\s+|me\s+)?(?:video|mp4|tiktok|reel|clip)\b(?:\s+(?:of|for|about|from))?\s*(.*)$/i
+  );
+  if (videoReqMatch && (videoReqMatch[1] || ctx?.hasLastUrl)) {
+    return { cmd: 'video', args: videoReqMatch[1].trim() };
+  }
+
+  const musicExplicitMatch = trimmed.match(
+    /^(?:play|download|get|send|fetch|dl)\s+(?:the\s+|a\s+|me\s+)?(?:song|music|mp3|track|audio)\b(?:\s+(?:by|of|for))?\s*(.*)$/i
+  );
+  if (musicExplicitMatch) {
+    return { cmd: 'play', args: musicExplicitMatch[1].trim() };
+  }
+
+  if (!hasActiveGame && /^play\s+(.+)$/i.test(trimmed)) {
+    const playTarget = trimmed.replace(/^play\s+/i, '').trim();
+    const gameHit = findGameKeywordInPhrase(playTarget);
+    if (!gameHit) {
+      return { cmd: 'play', args: playTarget };
+    }
+  }
+
+  // Any URL inside message (direct link or sentence asking to open/download it)
+  const urlInside = trimmed.match(/(?:https?:\/\/\S+|www\.\S+\.\S+)/i)?.[0];
+  if (!hasActiveGame && urlInside) {
+    if (/(?:download|dl|video|mp4|tiktok|reel|clip)/i.test(low) || /tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com|\.(?:mp4|mov|webm)(?:\?|$)/i.test(urlInside)) {
+      return { cmd: 'video', args: urlInside };
+    }
+    if (/(?:song|music|mp3|audio|listen)/i.test(low) || /\.(?:mp3|m4a|ogg|wav)(?:\?|$)/i.test(urlInside)) {
+      return { cmd: 'play', args: urlInside };
+    }
+    const extraFocus = trimmed.replace(urlInside, '').replace(/\b(?:open|browse|visit|check|read|this|link|page|website|url|please)\b/gi, '').trim();
+    return { cmd: 'browse', args: extraFocus ? `${urlInside} ${extraFocus}` : urlInside };
+  }
+  if (!hasActiveGame && ctx?.hasLastUrl && /^(?:open|browse|read|check)\s+(?:that\s+|the\s+)?(?:link|url|site|page|it)\b/i.test(low)) {
+    return { cmd: 'open_last_url', args: '' };
   }
 
   // Game timer natural intents (e.g. "set game timer 45", "set timerto30s", "off game timer", "on game timer")
@@ -569,9 +696,6 @@ export function understandNaturalCommand(
   }
 
   // Privacy / Anti-VV / Anti-Delete / Sync natural phrases
-  if (/\b(unlock|open|save|show)\s+(?:the\s+)?view\s*once\b/i.test(low)) {
-    return { cmd: 'vv', args: '' };
-  }
   if (/\b(show|who|what)\s+.*deleted\s+(?:message|chat|text)/i.test(low)) {
     return { cmd: 'shoulddeletedtext', args: '' };
   }
@@ -610,7 +734,7 @@ export function understandNaturalCommand(
   }
 
   // Live Browser & Optional-Detail Natural Intents
-  if (!hasActiveGame && /^(?:https?:\/\/\S+|www\.\S+|[a-z0-9-]+\.(?:com|org|net|io|ai|ng|co|uk|dev|app|info|edu|gov)(?:\/\S*)?)$/i.test(trimmed)) {
+  if (!hasActiveGame && /^(?:https?:\/\/\S+|www\.\S+|(?:[a-z0-9-]+\.)+(?:com|org|net|io|ai|ng|co|uk|dev|app|info|edu|gov|tv|me|fm|xyz|gg|ly|be|to|cc)(?:\/\S*)?)$/i.test(trimmed)) {
     return { cmd: 'browse', args: trimmed };
   }
   const openSiteMatch = trimmed.match(/^(?:browse|visit|open\s+(?:website|site|link|page)?|go\s+to)\s+((?:https?:\/\/|www\.)?\S+\.\S.*)$/i);

@@ -4,10 +4,11 @@ import os from 'node:os';
 import zlib from 'node:zlib';
 import pino from 'pino';
 import QRCode from 'qrcode';
+import { NodeCache } from '@cacheable/node-cache';
 import {
   makeWASocket,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion,
+  makeCacheableSignalKeyStore,
   DisconnectReason,
   Browsers,
   downloadMediaMessage,
@@ -19,7 +20,10 @@ import {
   type GroupMetadata,
   type WASocket,
   type WAMessage,
-} from '@whiskeysockets/baileys';
+  type BaileysEventEmitter,
+  type MediaDownloadOptions,
+  type PossiblyExtendedCacheStore,
+} from 'baileys';
 import { askGemini, translateWithGemini } from './geminiService.ts';
 import {
   findClosestCommand,
@@ -48,7 +52,17 @@ import {
 } from './userStore.ts';
 import { ALL_CAPABILITIES, AI_ROLE_MAP } from '../shared/levanterCatalog.ts';
 import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
-import { buildOptionalDetailRequest, type PendingDetailRequest } from './webBrowserService.ts';
+import {
+  buildOptionalDetailRequest,
+  looksLikeUrl,
+  openAnyLink,
+  type PendingDetailRequest,
+} from './webBrowserService.ts';
+import {
+  downloadMusicFromUrlOrQuery,
+  downloadVideoFromUrlOrQuery,
+  extractUrlsFromText,
+} from './mediaDownloaderService.ts';
 import { convertToWhatsAppSticker } from './stickerConverter.ts';
 import { executeRpgCommand, extractRpgButtonCmd, sendRpgMenuButtons } from './rpgPlugin.ts';
 import {
@@ -112,10 +126,12 @@ export interface ProtectionAndSyncState {
   lastSyncAt: string | null;
 }
 
+export type CompanionMode = 'android' | 'smb_android' | 'web';
+
 export interface WhatsAppPublicState {
   connectionState: ConnectionState;
   mode: 'qr' | 'phone' | null;
-  companionMode: 'android' | 'web';
+  companionMode: CompanionMode;
   linkedPlatform?: string | null;
   qrDataUrl: string | null;
   pairingCode: string | null;
@@ -189,6 +205,7 @@ const PREFIX_FREE_SHORTCUTS = new Set([
   'ison', 'sticker', 'browse', 'browser', 'web', 'website', 'url', 'search', 'google', 'ddg',
   'lookup', 'internet', 'news', 'headlines', 'define', 'shop', 'buy', 'compare', 'flight',
   'hotel', 'trip', 'travel', 'plan', 'recommend', 'email', 'essay', 'recipe', 'rpg', 'rpgworld',
+  'tiktok', 'tt', 'ytmp3', 'ytmp4', 'dl', 'download', 'runtime', 'learn', 'learned', 'forget',
 ]);
 
 interface CachedIncomingMsg {
@@ -277,12 +294,31 @@ export class WhatsAppBotManager {
     ownerName: string | null;
     botName: string;
     notes: string[];
+    learned: Record<string, string>;
+    users: Record<string, { name: string; count: number; last: number }>;
   } = {
     ownerName: null,
     botName: 'WASBOT',
     notes: [],
+    learned: {},
+    users: {},
   };
-  private companionMode: 'android' | 'web' = 'web';
+  private botMemorySaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private chatAdapterMemory = new Map<
+    string,
+    {
+      lastQuoted?: {
+        stanzaId?: string;
+        participant?: string;
+        mentionedJid?: string[];
+        quotedMessage?: Record<string, unknown>;
+      };
+      lastSender?: string;
+      lastText?: string;
+      lastUrl?: string;
+    }
+  >();
+  private companionMode: CompanionMode = 'android';
   private vvDiagLogs: Array<{ time: string; event: string; detail: string }> = [];
   private blockedJids = new Set<string>();
   private ownerIntentionalUnblock = new Map<string, number>();
@@ -290,7 +326,7 @@ export class WhatsAppBotManager {
   private autoRestoreDeleted = true;
   private antiCannotBlockMe = true;
   private antiUserCannotBlockMe = true;
-  private oldChatSync = true;
+  private oldChatSync = false;
   private newChatSync = true;
   private syncedOldMessagesCount = 0;
   private syncedNewMessagesCount = 0;
@@ -329,6 +365,23 @@ export class WhatsAppBotManager {
   private lidToPnMap = new Map<string, string>();
   private latestWireJidByChat = new Map<string, string>();
   private mChatHistoryByChat = new Map<string, Array<{ role: 'user' | 'model'; text: string }>>();
+  private createNodeCacheStore(stdTTLSeconds: number): PossiblyExtendedCacheStore {
+    const cache = new NodeCache({ stdTTL: stdTTLSeconds, useClones: false });
+    return {
+      get: <T>(key: string): T | undefined => cache.get(key) as T | undefined,
+      set: <T>(key: string, value: T): void => {
+        cache.set(key, value);
+      },
+      del: (key: string): void => {
+        cache.del(key);
+      },
+      flushAll: (): void => {
+        cache.flushAll();
+      },
+    };
+  }
+  private msgRetryCounterCache: PossiblyExtendedCacheStore = this.createNodeCacheStore(60 * 60);
+  private userDevicesCache: PossiblyExtendedCacheStore = this.createNodeCacheStore(5 * 60);
   private placeholderResendMap = new Map<string, unknown>();
   private placeholderResendCache = {
     get: <T>(key: string): T | undefined => this.placeholderResendMap.get(key) as T | undefined,
@@ -758,27 +811,60 @@ export class WhatsAppBotManager {
     return this.linkedPlatformCached;
   }
 
-  private readSavedCompanionMode(): 'android' | 'web' {
+  private getBrowserProfile(mode: CompanionMode): [string, string, string] {
+    if (mode === 'smb_android') {
+      return Browsers.smba('13.0');
+    }
+    if (mode === 'android') {
+      return Browsers.android('13.0');
+    }
+    return ['Ubuntu', 'Chrome', '20.0.04'];
+  }
+
+  private getCompanionLabel(mode: CompanionMode): string {
+    if (mode === 'smb_android') return 'WA Business (Android)';
+    if (mode === 'android') return 'Android Companion';
+    return 'Ubuntu (Chrome)';
+  }
+
+  private readSavedCompanionMode(): CompanionMode {
     try {
       const modePath = path.join(this.authDir, 'companion-mode.json');
       if (fs.existsSync(modePath)) {
         const parsed = JSON.parse(fs.readFileSync(modePath, 'utf-8')) as { companionMode?: string };
-        if (parsed?.companionMode === 'android' || parsed?.companionMode === 'web') {
+        if (
+          parsed?.companionMode === 'android' ||
+          parsed?.companionMode === 'smb_android' ||
+          parsed?.companionMode === 'web'
+        ) {
           return parsed.companionMode;
         }
       }
     } catch {
       // Fall back below
     }
-    const diskPlatform = this.getLinkedPlatform();
-    if (diskPlatform && diskPlatform.toLowerCase().includes('android')) {
+    this.refreshCredsCacheFromDisk();
+    const diskPlatform = this.getLinkedPlatform()?.toLowerCase() || '';
+    if (diskPlatform.includes('smba') || diskPlatform.includes('smb')) {
+      return 'smb_android';
+    }
+    if (diskPlatform.includes('android')) {
       return 'android';
     }
-    // Default to Ubuntu (Chrome)
-    return 'web';
+    if (
+      diskPlatform.includes('web') ||
+      diskPlatform.includes('chrome') ||
+      diskPlatform.includes('safari') ||
+      diskPlatform.includes('ubuntu') ||
+      diskPlatform.includes('mac') ||
+      diskPlatform.includes('desktop')
+    ) {
+      return 'web';
+    }
+    return this.antivvConfig.mode !== 'off' ? 'android' : 'web';
   }
 
-  private writeSavedCompanionMode(mode: 'android' | 'web'): void {
+  private writeSavedCompanionMode(mode: CompanionMode): void {
     try {
       const modePath = path.join(this.authDir, 'companion-mode.json');
       fs.writeFileSync(modePath, JSON.stringify({ companionMode: mode }), 'utf-8');
@@ -857,22 +943,21 @@ export class WhatsAppBotManager {
     return res;
   }
 
-  public async connectWithQR(companionMode: 'android' | 'web' = 'web'): Promise<WhatsAppPublicState> {
+  public async connectWithQR(companionMode: CompanionMode = 'android'): Promise<WhatsAppPublicState> {
     this.wasAutoBooted = false;
     return this.startSocket('qr', null, true, companionMode);
   }
 
   public async connectWithPhone(
     rawPhone: string,
-    _companionMode: 'android' | 'web' = 'web'
+    companionMode: CompanionMode = 'android'
   ): Promise<WhatsAppPublicState> {
     const digits = rawPhone.replace(/\D/g, '').replace(/^00+/, '');
     if (digits.length < 7 || digits.length > 15) {
       throw new Error('Enter a valid international phone number with country code (7-15 digits, e.g. 2349049406677).');
     }
     this.wasAutoBooted = false;
-    // Link as Ubuntu (Chrome) for Phone Number pairing
-    return this.startSocket('phone', digits, true, 'web');
+    return this.startSocket('phone', digits, true, companionMode);
   }
 
   public async autoBootSession(): Promise<void> {
@@ -888,7 +973,7 @@ export class WhatsAppBotManager {
       this.pushLog(
         'system',
         'Auto-Sync',
-        `Found saved WhatsApp session on disk (${savedCompanion === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}). Auto-reconnecting...`
+        `Found saved WhatsApp session on disk (${this.getCompanionLabel(savedCompanion)}). Auto-reconnecting...`
       );
       await this.startSocket('qr', null, false, savedCompanion);
       return;
@@ -1137,7 +1222,7 @@ export class WhatsAppBotManager {
   }
 
   private serializeMsgStoreJson(): string {
-    const entries = Array.from(this.rawMessagesById.values()).slice(-600);
+    const entries = Array.from(this.rawMessagesById.values()).slice(-300);
     return JSON.stringify(entries, (_k, v) => {
       if (v instanceof Uint8Array || Buffer.isBuffer(v)) {
         return { __u8: Buffer.from(v).toString('base64') };
@@ -1166,7 +1251,7 @@ export class WhatsAppBotManager {
       } catch {
         // Non-fatal
       }
-    }, 1200);
+    }, 4000);
   }
 
   private hydrateMsgStoreFromDisk(): void {
@@ -1344,8 +1429,43 @@ export class WhatsAppBotManager {
     const img = target.imageMessage as { caption?: string } | undefined;
     const vid = target.videoMessage as { caption?: string } | undefined;
     const doc = target.documentMessage as { caption?: string } | undefined;
+    const btn = target.buttonsResponseMessage as { selectedButtonId?: string; selectedDisplayText?: string } | undefined;
+    const list = target.listResponseMessage as
+      | { singleSelectReply?: { selectedRowId?: string }; title?: string }
+      | undefined;
+    const tpl = target.templateButtonReplyMessage as { selectedId?: string; selectedDisplayText?: string } | undefined;
+    const inter = target.interactiveResponseMessage as
+      | {
+          body?: { text?: string };
+          nativeFlowResponseMessage?: { paramsJson?: string };
+        }
+      | undefined;
+    let interactiveId = '';
+    if (inter?.nativeFlowResponseMessage?.paramsJson) {
+      try {
+        const parsed = JSON.parse(inter.nativeFlowResponseMessage.paramsJson) as { id?: string; cmd?: string };
+        interactiveId = parsed.id || parsed.cmd || '';
+      } catch {
+        interactiveId = '';
+      }
+    }
     const conv = typeof target.conversation === 'string' ? target.conversation : '';
-    return conv || ext?.text || img?.caption || vid?.caption || doc?.caption || '';
+    return (
+      conv ||
+      ext?.text ||
+      img?.caption ||
+      vid?.caption ||
+      doc?.caption ||
+      btn?.selectedButtonId ||
+      list?.singleSelectReply?.selectedRowId ||
+      tpl?.selectedId ||
+      interactiveId ||
+      btn?.selectedDisplayText ||
+      tpl?.selectedDisplayText ||
+      list?.title ||
+      inter?.body?.text ||
+      ''
+    );
   }
 
   private recordDeletedRecord(msgId: string, cached: CachedIncomingMsg): void {
@@ -1502,36 +1622,42 @@ export class WhatsAppBotManager {
       (this.sock as unknown as { downloadContentFromMessage?: typeof downloadContentFromMessage } | null)
         ?.downloadContentFromMessage || downloadContentFromMessage;
 
+    const fileSha256 = this.normalizeMediaKey(mediaObj.fileSha256);
+    const fileEncSha256 = this.normalizeMediaKey(mediaObj.fileEncSha256);
+
     const tryStreamCandidates = async (
       mk: Uint8Array | undefined,
       dp: string | undefined,
       u: string | undefined
     ): Promise<Buffer | null> => {
       if (!mk || (!dp && !u)) return null;
-      // CRITICAL in Baileys v7: downloadContentFromMessage ALWAYS prefers directPath over url when both exist!
       // Try signed `url` alone, `directPath` alone, and full object separately so neither masks the other.
       const streamCandidates: Array<Parameters<typeof downloadContentFromMessage>[0]> = [];
-      if (u) streamCandidates.push({ mediaKey: mk, url: u });
-      if (dp) streamCandidates.push({ mediaKey: mk, directPath: dp });
+      const hashFields = {
+        ...(fileSha256 ? { fileSha256 } : {}),
+        ...(fileEncSha256 ? { fileEncSha256 } : {}),
+      };
+      if (u) streamCandidates.push({ mediaKey: mk, url: u, ...hashFields });
+      if (dp) streamCandidates.push({ mediaKey: mk, directPath: dp, ...hashFields });
       streamCandidates.push({
         ...mediaObj,
         mediaKey: mk,
+        ...hashFields,
         ...(dp ? { directPath: dp } : {}),
         ...(u ? { url: u } : {}),
       } as Parameters<typeof downloadContentFromMessage>[0]);
 
+      const connHostOpts = await this.sock?.getMediaDownloadHosts?.().catch(() => undefined);
       for (const mType of mediaTypesToTry) {
         for (const candidate of streamCandidates) {
-          const hosts: Array<string | undefined> = candidate.directPath
-            ? [undefined, 'mmg.whatsapp.net']
+          const hostOptsList: Array<MediaDownloadOptions | undefined> = candidate.directPath
+            ? connHostOpts?.hosts?.length
+              ? [connHostOpts, undefined]
+              : [undefined]
             : [undefined];
-          for (const hostOpt of hosts) {
+          for (const hostsOpt of hostOptsList) {
             try {
-              const stream = await sockDownloadStream(
-                candidate,
-                mType,
-                hostOpt ? { host: hostOpt } : {}
-              );
+              const stream = await sockDownloadStream(candidate, mType, hostsOpt);
               const chunks: Buffer[] = [];
               for await (const chunk of stream) {
                 chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
@@ -1542,7 +1668,7 @@ export class WhatsAppBotManager {
                 return buf;
               }
             } catch (err) {
-              errors.push(`stream(${mType}${hostOpt ? '-mmg' : ''}):${err instanceof Error ? err.message : String(err)}`);
+              errors.push(`stream(${mType}${hostsOpt ? '-cdn' : '-mmg'}):${err instanceof Error ? err.message : String(err)}`);
             }
           }
         }
@@ -1602,8 +1728,6 @@ export class WhatsAppBotManager {
 
     // 2) Try socket-bound downloadMediaMessage on original + clean unwrapped messages
     const resolvedUrl = url || (directPath ? `https://mmg.whatsapp.net${directPath}` : undefined);
-    const fileSha256 = this.normalizeMediaKey(mediaObj.fileSha256);
-    const fileEncSha256 = this.normalizeMediaKey(mediaObj.fileEncSha256);
     if (this.sock && workingMsg.message) {
       const msgVariants: WAMessage[] = [
         workingMsg,
@@ -1738,7 +1862,7 @@ export class WhatsAppBotManager {
         diskFile: r.diskPath ? path.basename(r.diskPath) : '',
         savedAt: r.savedAt,
       }));
-      fs.writeFileSync(indexFile, JSON.stringify(items), 'utf-8');
+      void fs.promises.writeFile(indexFile, JSON.stringify(items), 'utf-8').catch(() => {});
     } catch {
       // Non-fatal
     }
@@ -2194,13 +2318,12 @@ export class WhatsAppBotManager {
     mode: 'qr' | 'phone',
     phoneDigits: string | null,
     freshAuth = true,
-    companionMode?: 'android' | 'web'
+    companionMode?: CompanionMode
   ): Promise<WhatsAppPublicState> {
     await this.cleanupSocketOnly();
-    const requestedCompanion: 'android' | 'web' =
-      companionMode ?? (freshAuth ? 'web' : this.readSavedCompanionMode());
-    // Phone pairing links as Ubuntu (Chrome); QR Code defaults to Ubuntu (Chrome) with optional Android Companion.
-    const activeCompanion: 'android' | 'web' = mode === 'phone' ? 'web' : requestedCompanion;
+    const defaultNewCompanion: CompanionMode = this.antivvConfig.mode !== 'off' ? 'android' : 'web';
+    const activeCompanion: CompanionMode =
+      companionMode ?? (freshAuth ? defaultNewCompanion : this.readSavedCompanionMode());
     if (freshAuth) {
       fs.rmSync(this.authDir, { recursive: true, force: true });
       fs.mkdirSync(this.authDir, { recursive: true });
@@ -2219,13 +2342,6 @@ export class WhatsAppBotManager {
 
     try {
       const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
-      let waVersion: [number, number, number] | undefined;
-      try {
-        const latest = await fetchLatestBaileysVersion();
-        waVersion = latest.version;
-      } catch {
-        waVersion = undefined;
-      }
 
       const getCachedGroupMetadata = async (jid: string): Promise<GroupMetadata | undefined> => {
         const cached = this.groupMetadataCache.get(jid);
@@ -2238,21 +2354,24 @@ export class WhatsAppBotManager {
 
       const logger = pino({ level: 'silent' });
       const sock = makeWASocket({
-        ...(waVersion ? { version: waVersion } : {}),
-        auth: state,
+        auth: {
+          creds: state.creds,
+          keys: makeCacheableSignalKeyStore(state.keys, logger),
+        },
         logger,
         printQRInTerminal: false,
-        browser:
-          activeCompanion === 'android'
-            ? Browsers.android('Chrome')
-            : ['Ubuntu', 'Chrome', '20.0.04'],
+        browser: this.getBrowserProfile(activeCompanion),
         connectTimeoutMs: 60_000,
         qrTimeout: mode === 'phone' ? 180_000 : 60_000,
+        defaultQueryTimeoutMs: undefined,
         syncFullHistory: false,
         markOnlineOnConnect: false,
         generateHighQualityLinkPreview: false,
         retryRequestDelayMs: 350,
         maxMsgRetryCount: 5,
+        handlerConcurrency: 8,
+        msgRetryCounterCache: this.msgRetryCounterCache,
+        userDevicesCache: this.userDevicesCache,
         shouldSyncHistoryMessage: () => Boolean(this.oldChatSync),
         cachedGroupMetadata: getCachedGroupMetadata,
         placeholderResendCache: this.placeholderResendCache,
@@ -2267,10 +2386,11 @@ export class WhatsAppBotManager {
       });
 
       this.sock = sock;
+      const ev = sock.ev as BaileysEventEmitter;
       let pairingRequested = false;
       let credsSaveQueue = Promise.resolve();
 
-      sock.ev.on('creds.update', () => {
+      ev.on('creds.update', () => {
         this.sessionAvailableCached = this.isCredsPaired(sock.authState.creds);
         if (typeof sock.authState.creds.platform === 'string' && sock.authState.creds.platform.trim()) {
           this.linkedPlatformCached = sock.authState.creds.platform.trim();
@@ -2290,19 +2410,19 @@ export class WhatsAppBotManager {
         }
       };
 
-      sock.ev.on('groups.upsert', (groups) => {
+      ev.on('groups.upsert', (groups) => {
         for (const g of groups) cacheGroupMeta(g);
       });
-      sock.ev.on('groups.update', (updates) => {
+      ev.on('groups.update', (updates) => {
         for (const u of updates) {
           if (u.id) this.groupMetadataCache.delete(u.id);
         }
       });
-      sock.ev.on('group-participants.update', ({ id }) => {
+      ev.on('group-participants.update', ({ id }) => {
         if (id) this.groupMetadataCache.delete(id);
       });
 
-      sock.ev.on('connection.update', async (update) => {
+      ev.on('connection.update', async (update) => {
         // Ignore stale events from any previously replaced socket
         if (this.sock !== sock) return;
         const { connection, lastDisconnect, qr } = update;
@@ -2350,9 +2470,24 @@ export class WhatsAppBotManager {
             this.emitState(true);
           } catch (err) {
             const rawErr = err instanceof Error ? err.message : 'Unable to request pairing code.';
-            this.lastError = rawErr.includes('rate-overlimit')
-              ? 'WhatsApp rate-limited pairing code requests for this number or Render server IP. Tap "Switch to QR Code" below (already generated) or wait a couple minutes and retry.'
-              : rawErr;
+            const statusCode = (err as { output?: { statusCode?: number }; data?: number } | undefined)
+              ?.output?.statusCode ?? (err as { data?: number } | undefined)?.data;
+            const isAndroidMode = activeCompanion === 'android' || activeCompanion === 'smb_android';
+            if (rawErr.includes('rate-overlimit') || statusCode === 429) {
+              this.lastError =
+                'WhatsApp rate-limited pairing code requests for this number or Render server IP. Tap "Switch to QR Code" below (already generated) or wait a couple minutes and retry.';
+            } else if (
+              isAndroidMode &&
+              (statusCode === 400 ||
+                statusCode === 403 ||
+                statusCode === 452 ||
+                /bad-request|not-acceptable|forbidden/i.test(rawErr))
+            ) {
+              this.lastError =
+                `WhatsApp blocked Phone Number pairing for ${this.getCompanionLabel(activeCompanion)} (${rawErr}). Tap "Switch to QR Code" below — QR linking uses ${this.getCompanionLabel(activeCompanion)} directly for full .vv support.`;
+            } else {
+              this.lastError = rawErr;
+            }
             this.connectionState = 'error';
             this.pushLog('system', 'WhatsApp', this.lastError);
             this.emitState(true);
@@ -2433,10 +2568,10 @@ export class WhatsAppBotManager {
               }
             }, 400);
           } else if (loggedOut) {
-            const wasAndroid = activeCompanion === 'android';
+            const wasAndroid = activeCompanion === 'android' || activeCompanion === 'smb_android';
             await this.disconnect(true);
             this.lastError = wasAndroid
-              ? 'WhatsApp rejected Android Companion linking. Switch Device Profile to "Ubuntu (Chrome)" or use Phone Number pairing.'
+              ? `WhatsApp closed the ${this.getCompanionLabel(activeCompanion)} session. If you are on WhatsApp Business, switch Device Profile to "WA Business" (or "Ubuntu (Chrome)" if your IP is restricted).`
               : 'Device logged out from WhatsApp. Link again to reconnect.';
             this.emitState();
           } else if (this.reconnectAttempts < 8 && hasPairedCreds) {
@@ -2462,11 +2597,11 @@ export class WhatsAppBotManager {
         }
       });
 
-      sock.ev.on('blocklist.set', ({ blocklist }) => {
+      ev.on('blocklist.set', ({ blocklist }) => {
         for (const jid of blocklist) this.blockedJids.add(jid);
       });
 
-      sock.ev.on('blocklist.update', async ({ blocklist, type }) => {
+      ev.on('blocklist.update', async ({ blocklist, type }) => {
         if (type === 'add') {
           for (const jid of blocklist) this.blockedJids.add(jid);
           return;
@@ -2496,7 +2631,7 @@ export class WhatsAppBotManager {
         }
       });
 
-      sock.ev.on('messages.update', async (updates) => {
+      ev.on('messages.update', async (updates) => {
         for (const item of updates) {
           const msgId = item.key?.id;
           if (!msgId || this.botCleanedIds.has(msgId) || this.sentMessageIds.has(msgId)) continue;
@@ -2592,7 +2727,7 @@ export class WhatsAppBotManager {
         }
       });
 
-      sock.ev.on('messaging-history.set', ({ chats, messages }) => {
+      ev.on('messaging-history.set', ({ chats, messages }) => {
         let added = 0;
         for (const ch of chats || []) {
           if (ch.id && ch.id !== 'status@broadcast') {
@@ -2641,11 +2776,17 @@ export class WhatsAppBotManager {
         }
       });
 
-      sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      ev.on('messages.upsert', ({ messages, type }) => {
         if (!Array.isArray(messages) || messages.length === 0) return;
-        await Promise.allSettled(
-          messages.map((msg) => this.handleUpsertMessage(sock, msg, type))
-        );
+        for (const msg of messages) {
+          void this.handleUpsertMessage(sock, msg, type).catch((err) => {
+            this.pushLog(
+              'system',
+              'Upsert',
+              `Message dispatch error: ${err instanceof Error ? err.message : 'Unknown error'}`
+            );
+          });
+        }
       });
 
       return this.getPublicState();
@@ -2895,9 +3036,7 @@ export class WhatsAppBotManager {
     if (this.botMode === 'private' && !isOwner) {
       if (this.isPluginOn('games') && hasActiveMultiplayerGame(canonicalChatId)) {
         const cleanTrim = incomingText.trim();
-        const matchedPfx = Array.from(new Set([this.prefix, '.', '!', '/', '#'])).find((px) =>
-          cleanTrim.startsWith(px)
-        );
+        const matchedPfx = this.matchCommandPrefix(cleanTrim);
         const stripped = matchedPfx ? cleanTrim.slice(matchedPfx.length).trim() : cleanTrim;
         const firstWord = stripped.toLowerCase().split(/\s+/)[0];
         let guestReply: string | null = null;
@@ -2966,7 +3105,7 @@ export class WhatsAppBotManager {
 
     // Enforce live blocked word filter on non-command messages
     const lowerText = incomingText.toLowerCase();
-    const pfxHit = [this.prefix, '.', '!', '/', '#'].some((px) => incomingText.trim().startsWith(px));
+    const pfxHit = Boolean(this.matchCommandPrefix(incomingText.trim()));
     if (!pfxHit && !isOwner && this.blockedWordRules.length > 0) {
       const matchedRule = this.blockedWordRules.find(
         (r) =>
@@ -3219,6 +3358,55 @@ export class WhatsAppBotManager {
     return `${digits}@s.whatsapp.net`;
   }
 
+  private matchCommandPrefix(trimmed: string): string | undefined {
+    const stdPrefixes = Array.from(new Set([this.prefix, '.', '!', '/', '#']));
+    const stdHit = stdPrefixes.find((px) => trimmed.startsWith(px));
+    if (stdHit) {
+      if (stdHit === '.' && /^\.\d+\.\d+$/.test(trimmed)) return undefined;
+      return stdHit;
+    }
+    const extraPrefixes = ['$', '%', '&', '*', '+', '-', '=', '~', '>', '<'];
+    for (const px of extraPrefixes) {
+      if (!trimmed.startsWith(px) || trimmed.length <= px.length) continue;
+      const after = trimmed.slice(px.length);
+      if (!/^[a-zA-Z]/.test(after)) continue;
+      if ((px === '*' || px === '~') && after.includes(px)) continue;
+      return px;
+    }
+    return undefined;
+  }
+
+  private scheduleSaveBotMemory(): void {
+    if (this.botMemorySaveTimer) return;
+    this.botMemorySaveTimer = setTimeout(() => {
+      this.botMemorySaveTimer = null;
+      this.saveBotMemoryToDisk();
+    }, 8000);
+  }
+
+  private shouldUnderstandConversationally(
+    chatId: string,
+    wireJid: string,
+    trimmed: string,
+    rawMsg: WAMessage | undefined,
+    forceAiFallback: boolean
+  ): boolean {
+    if (forceAiFallback || this.geminiAutoReply) return true;
+    if (chatId === 'console-tester') return true;
+    if (!chatId.endsWith('@g.us') && !chatId.startsWith('console')) return true;
+    if (this.sock && this.isSelfChatJid(this.sock, wireJid)) return true;
+
+    const ctx = this.getQuotedContext(rawMsg);
+    const selfJid = this.getSelfJid();
+    if (ctx?.stanzaId && this.sentMessageIds.has(ctx.stanzaId)) return true;
+    if (ctx?.participant && selfJid && this.safeNormalizeJid(ctx.participant) === selfJid) return true;
+    if (ctx?.mentionedJid?.some((j) => selfJid && this.safeNormalizeJid(j) === selfJid)) return true;
+
+    const escapedBotName = (this.botMemory.botName || 'WASBOT').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const nameRe = new RegExp(`\\b(?:wasbot|bot|${escapedBotName})\\b`, 'i');
+    return nameRe.test(trimmed);
+  }
+
   private async processIncomingText(
     chatId: string,
     rawText: string,
@@ -3233,8 +3421,39 @@ export class WhatsAppBotManager {
     const wireJid = replyJidOverride || chatId;
     const trimmed = rawText.trim();
     const p = this.prefix;
-    const acceptedPrefixes = Array.from(new Set([p, '.', '!', '/', '#']));
-    const matchedPrefix = acceptedPrefixes.find((pfx) => trimmed.startsWith(pfx));
+    const matchedPrefix = this.matchCommandPrefix(trimmed);
+
+    // Universal Adapter Memory: track user activity, quoted message & last URL per chat
+    if (!resolvedTypo && trimmed) {
+      const prevUser = this.botMemory.users[senderId] || { name: senderName, count: 0, last: 0 };
+      this.botMemory.users[senderId] = {
+        name: senderName || prevUser.name || 'User',
+        count: prevUser.count + 1,
+        last: Date.now(),
+      };
+      const userKeys = Object.keys(this.botMemory.users);
+      if (userKeys.length > 300) {
+        delete this.botMemory.users[userKeys[0]];
+      }
+      this.scheduleSaveBotMemory();
+
+      const chatMem = this.chatAdapterMemory.get(chatId) || {};
+      const quotedCtxNow = this.getQuotedContext(rawMsg);
+      if (quotedCtxNow?.quotedMessage || quotedCtxNow?.stanzaId) {
+        chatMem.lastQuoted = quotedCtxNow;
+      }
+      const urlsInMsg = extractUrlsFromText(trimmed);
+      if (urlsInMsg.length > 0) {
+        chatMem.lastUrl = urlsInMsg[0];
+      }
+      chatMem.lastSender = senderId;
+      chatMem.lastText = trimmed.toLowerCase();
+      this.chatAdapterMemory.set(chatId, chatMem);
+      if (this.chatAdapterMemory.size > 150) {
+        const oldest = this.chatAdapterMemory.keys().next().value;
+        if (oldest) this.chatAdapterMemory.delete(oldest);
+      }
+    }
 
     if (
       this.isPluginOn('antilink') &&
@@ -3258,9 +3477,24 @@ export class WhatsAppBotManager {
 
     let withoutPrefix = '';
     const skipOptionalDetailsPrompt = resolvedTypo;
+    const chatMemSnapshot = this.chatAdapterMemory.get(chatId);
+    const currentQuotedCtx = this.getQuotedContext(rawMsg);
+
     if (matchedPrefix) {
       if (!resolvedTypo) this.pendingDetailByChat.delete(chatId);
-      withoutPrefix = trimmed.slice(matchedPrefix.length).trim();
+      const strippedRaw = trimmed.slice(matchedPrefix.length).trim();
+      const firstTokenRaw = strippedRaw.split(/\s+/)[0] || '';
+      if (firstTokenRaw && looksLikeUrl(firstTokenRaw)) {
+        if (/tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com|\.(?:mp4|mov|webm)(?:\?|$)/i.test(firstTokenRaw)) {
+          withoutPrefix = `dl ${strippedRaw}`;
+        } else if (/\.(?:mp3|m4a|ogg|wav)(?:\?|$)/i.test(firstTokenRaw)) {
+          withoutPrefix = `play ${strippedRaw}`;
+        } else {
+          withoutPrefix = `browse ${strippedRaw}`;
+        }
+      } else {
+        withoutPrefix = strippedRaw;
+      }
     } else {
       if (this.isPluginOn('games') && hasActiveChatGame(chatId)) {
         const gameReply = handleActiveGameReply(chatId, trimmed, p, senderId, senderName);
@@ -3301,39 +3535,59 @@ export class WhatsAppBotManager {
         }
       }
 
-      const firstToken = trimmed.split(/\s+/)[0].toLowerCase();
-      const isSavedCustomTrigger = listCustomCommands().some((c) => c.trigger === firstToken);
-      const naturalIntent =
-        !PREFIX_FREE_SHORTCUTS.has(firstToken) && !isSavedCustomTrigger
-          ? understandNaturalCommand(trimmed, hasActiveChatGame(chatId))
-          : null;
-
-      if (PREFIX_FREE_SHORTCUTS.has(firstToken) || isSavedCustomTrigger) {
-        withoutPrefix = trimmed;
-      } else if (naturalIntent) {
-        withoutPrefix = `${naturalIntent.cmd} ${naturalIntent.args}`.trim();
-      } else if (this.afkReason && !trimmed.toLowerCase().includes('afk')) {
-        return `💤 *AFK Auto-Reply:* Currently away — _"${this.afkReason}"_`;
-      } else if ((this.geminiAutoReply || forceAiFallback) && this.isPluginOn('gemini')) {
-        try {
-          const res = await askGemini(trimmed, {
-            systemInstruction: this.geminiSystemPrompt,
-            timeoutMs: 9000,
-          });
-          return res.text;
-        } catch (err) {
-          return `Gemini AI error: ${err instanceof Error ? err.message : 'Request failed'}`;
-        }
-      } else if (forceAiFallback) {
-        return smartOfflineAnswer(trimmed, { senderName });
+      // Teachable Adapter Brain: "learn key = value" or recalled learned phrase
+      const learnMatch = trimmed.match(/^learn\s+(.+?)\s*=\s*(.+)$/i);
+      if (learnMatch) {
+        withoutPrefix = `learn ${learnMatch[1].trim()} = ${learnMatch[2].trim()}`;
       } else {
-        return null;
+        const learnedHit = this.botMemory.learned[trimmed.toLowerCase()];
+        if (learnedHit) {
+          return learnedHit;
+        }
+
+        const firstToken = trimmed.split(/\s+/)[0].toLowerCase();
+        const isSavedCustomTrigger = listCustomCommands().some((c) => c.trigger === firstToken);
+        const naturalIntent =
+          !PREFIX_FREE_SHORTCUTS.has(firstToken) && !isSavedCustomTrigger
+            ? understandNaturalCommand(trimmed, hasActiveChatGame(chatId), {
+                isReply: Boolean(currentQuotedCtx?.quotedMessage || currentQuotedCtx?.stanzaId),
+                hasLastQuoted: Boolean(chatMemSnapshot?.lastQuoted),
+                hasLastUrl: Boolean(chatMemSnapshot?.lastUrl),
+              })
+            : null;
+
+        if (PREFIX_FREE_SHORTCUTS.has(firstToken) || isSavedCustomTrigger) {
+          withoutPrefix = trimmed;
+        } else if (naturalIntent) {
+          withoutPrefix = `${naturalIntent.cmd} ${naturalIntent.args}`.trim();
+        } else if (this.afkReason && !trimmed.toLowerCase().includes('afk')) {
+          return `💤 *AFK Auto-Reply:* Currently away — _"${this.afkReason}"_`;
+        } else if (this.shouldUnderstandConversationally(chatId, wireJid, trimmed, rawMsg, forceAiFallback)) {
+          return this.handleNaturalAssistantCommand(
+            chatId,
+            wireJid,
+            trimmed,
+            senderName,
+            senderId,
+            rawMsg,
+            meta,
+            'bot'
+          );
+        } else {
+          return null;
+        }
       }
     }
 
     const spaceIdx = withoutPrefix.search(/\s/);
     let cmd = (spaceIdx === -1 ? withoutPrefix : withoutPrefix.slice(0, spaceIdx)).toLowerCase();
     let args = spaceIdx === -1 ? '' : withoutPrefix.slice(spaceIdx + 1).trim();
+
+    // Direct URL/domain safety net (e.g., if cmd itself looks like a domain/link)
+    if (cmd && looksLikeUrl(cmd)) {
+      args = args ? `${cmd} ${args}` : cmd;
+      cmd = 'browse';
+    }
 
     // Direct Built-In Bot Chat (`.b <message>`) — works 100% locally without AI key
     if (cmd === 'b') {
@@ -3352,6 +3606,110 @@ export class WhatsAppBotManager {
         meta,
         'assistant'
       );
+    }
+
+    // Universal Adapter Smart Handlers: greet, thanks, learn, owner, runtime, delete_quoted, open_last_url
+    if (cmd === 'greet') {
+      if (this.sock && this.connectionState === 'connected' && rawMsg?.key && !chatId.startsWith('console')) {
+        void this.sock.sendMessage(wireJid, { react: { text: '👋', key: rawMsg.key } }).catch(() => {});
+      }
+      const owner = this.getDisplayOwnerName(senderName);
+      const greets = [
+        `Yo ${owner}! 👋 What's good?`,
+        `Hello ${owner}! How far?`,
+        `Hey ${owner}! I dey active 🤖`,
+        `Hi ${owner}! Ask me anything, paste any link, or type \`${p}menu\`.`,
+      ];
+      return greets[Math.floor(Math.random() * greets.length)];
+    }
+
+    if (cmd === 'thanks') {
+      return `You're welcome 😎 Anytime!`;
+    }
+
+    if (cmd === 'learn') {
+      const eqIdx = args.indexOf('=');
+      if (eqIdx === -1) {
+        return `🧠 *Teach Me Anything:*\nSend \`learn phrase = reply\` or \`${p}learn phrase = reply\`.\nExample: \`learn how far = I dey kampe! 😎\``;
+      }
+      const k = args.slice(0, eqIdx).trim().toLowerCase();
+      const v = args.slice(eqIdx + 1).trim();
+      if (!k || !v) return `Provide both a trigger and reply: \`learn hello bot = Hey boss!\``;
+      this.botMemory.learned[k] = v;
+      this.saveBotMemoryToDisk();
+      return `🧠 *Learned!* When anyone says _"${k}"_, I'll reply:\n> ${v}`;
+    }
+
+    if (cmd === 'learned') {
+      const entries = Object.entries(this.botMemory.learned);
+      if (entries.length === 0) {
+        return `🧠 No custom learned phrases yet. Teach me with \`learn trigger = reply\`.`;
+      }
+      return `🧠 *Learned Phrases (${entries.length}):*\n\n${entries
+        .slice(-25)
+        .map(([k, v], i) => `${i + 1}. *${k}* ➜ ${v}`)
+        .join('\n')}`;
+    }
+
+    if (cmd === 'forget') {
+      const key = args.toLowerCase().trim();
+      if (!key || !this.botMemory.learned[key]) {
+        return `Could not find learned phrase "${args}". Check \`${p}learned\`.`;
+      }
+      delete this.botMemory.learned[key];
+      this.saveBotMemoryToDisk();
+      return `🗑️ Forgot _"${key}"_.`;
+    }
+
+    if (cmd === 'owner') {
+      const ownerDisplay = this.getDisplayOwnerName(senderName);
+      const botName = this.botMemory.botName || 'WASBOT';
+      const selfDigits = (this.phoneNumber || this.getSelfJid().split('@')[0] || '').replace(/\D/g, '');
+      const ownerJid = selfDigits ? `${selfDigits}@s.whatsapp.net` : '';
+      if (meta && ownerJid) meta.mentions = [ownerJid];
+      return `👑 *${botName} Owner*\n• *Name:* ${ownerDisplay}${selfDigits ? `\n• *Contact:* @${selfDigits} (+${selfDigits})` : ''}\n• *Mode:* ${this.botMode === 'private' ? 'Private (Owner)' : 'Public'}`;
+    }
+
+    if (cmd === 'runtime') {
+      const s = Math.floor(process.uptime());
+      const memMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+      const usersCount = Object.keys(this.botMemory.users).length;
+      const learnedCount = Object.keys(this.botMemory.learned).length;
+      return `⏱️ *Runtime:* ${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s · *RAM:* ${memMb} MB\n👥 *Users Tracked:* ${usersCount} · 🧠 *Learned:* ${learnedCount}`;
+    }
+
+    if (cmd === 'public') {
+      return this.processIncomingText(chatId, `${p}mode public`, senderName, senderId, forceAiFallback, rawMsg, true, meta, wireJid);
+    }
+
+    if (cmd === 'self') {
+      return this.processIncomingText(chatId, `${p}mode private`, senderName, senderId, forceAiFallback, rawMsg, true, meta, wireJid);
+    }
+
+    if (cmd === 'delete_quoted') {
+      const ctx = this.getQuotedContext(rawMsg);
+      if (this.sock && this.connectionState === 'connected' && ctx?.stanzaId) {
+        const selfJid = this.getSelfJid();
+        const delKey: WAMessage['key'] = {
+          remoteJid: wireJid,
+          id: ctx.stanzaId,
+          fromMe: Boolean(ctx.participant && selfJid && this.safeNormalizeJid(ctx.participant) === selfJid),
+          ...(wireJid.endsWith('@g.us') && ctx.participant ? { participant: ctx.participant } : {}),
+        };
+        try {
+          await this.sock.sendMessage(wireJid, { delete: delKey });
+          return '🗑️ Message deleted.';
+        } catch (err) {
+          return `⚠️ Could not delete message: ${err instanceof Error ? err.message : 'Ensure bot is admin'}`;
+        }
+      }
+      return `Reply to the message you want to delete and ask again.`;
+    }
+
+    if (cmd === 'open_last_url') {
+      const lastUrl = chatMemSnapshot?.lastUrl;
+      if (!lastUrl) return `Paste any website or media link and I'll open or download it for you!`;
+      return this.processIncomingText(chatId, `${p}browse ${lastUrl}`, senderName, senderId, forceAiFallback, rawMsg, true, meta, wireJid);
     }
 
     // RPG World (`.rpg ...`)
@@ -3797,7 +4155,7 @@ export class WhatsAppBotManager {
             .map((l) => `• ${l.event}: ${l.detail.slice(0, 120)}`)
             .join('\n')
         : '• No View-Once events recorded yet this session.';
-      return `🔍 *View-Once Diagnostics (.vvdiag)*\n• *Connection:* \`${diag.connectionState}\` (${diag.mode || 'none'})\n• *Socket Profile:* \`${diag.companionMode === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}\`\n• *WhatsApp Creds Platform:* \`${diag.linkedPlatform || 'unknown'}\`\n• *Anti-VV Mode:* \`${diag.antivvConfig.mode}\` → \`${diag.antivvConfig.dest}\`\n• *Vault Items:* *${diag.mediaVaultSize}* · *Unlocked:* *${diag.savedViewOnceCount}*\n• *Withheld Stubs (\`view_once_unavailable\`):* *${diag.unavailableViewOnceCount}*\n\n*Recent Trace:*\n${recentTrace}`;
+      return `🔍 *View-Once Diagnostics (.vvdiag)*\n• *Connection:* \`${diag.connectionState}\` (${diag.mode || 'none'})\n• *Socket Profile:* \`${this.getCompanionLabel(diag.companionMode)}\`\n• *WhatsApp Creds Platform:* \`${diag.linkedPlatform || 'unknown'}\`\n• *Anti-VV Mode:* \`${diag.antivvConfig.mode}\` → \`${diag.antivvConfig.dest}\`\n• *Vault Items:* *${diag.mediaVaultSize}* · *Unlocked:* *${diag.savedViewOnceCount}*\n• *Withheld Stubs (\`view_once_unavailable\`):* *${diag.unavailableViewOnceCount}*\n\n*Recent Trace:*\n${recentTrace}`;
     }
 
     // .vv, .viewonce, .readviewonce, .vv2, .viewonce2, .vv3, .save, .vb, .antivv
@@ -4036,6 +4394,38 @@ export class WhatsAppBotManager {
           }
         }
 
+        // 3.9) Smart Brain Adapter fallback: if no direct quote right now, try lastQuoted from chatAdapterMemory
+        if (!ctx?.stanzaId && !ctx?.quotedMessage) {
+          const memQ = this.chatAdapterMemory.get(chatId)?.lastQuoted;
+          if (memQ?.stanzaId && this.mediaVault.has(memQ.stanzaId)) {
+            const memRec = this.mediaVault.get(memQ.stanzaId)!;
+            const cap = memRec.caption ? `${openCaption}\n💬 ${memRec.caption}` : openCaption;
+            const ok = await this.sendMediaRecord(destJid, memRec, cap, quoteForDest, sendOpts);
+            if (ok) {
+              this.savedViewOnceCount += 1;
+              return shouldConfirmRedirect ? privateSuccessMsg : null;
+            }
+          }
+          if (memQ?.quotedMessage) {
+            const memDetails = this.extractMediaDetails(memQ.quotedMessage);
+            if (memDetails) {
+              const fakeMem = {
+                key: {
+                  remoteJid: wireJid,
+                  id: memQ.stanzaId || `${Date.now()}`,
+                  fromMe: false,
+                  ...(memQ.participant ? { participant: memQ.participant } : {}),
+                },
+                message: memQ.quotedMessage,
+              } as WAMessage;
+              const ok = await this.unwrapViewOnce(fakeMem, destJid, openCaption, quoteForDest, sendOpts);
+              if (ok) {
+                return shouldConfirmRedirect ? privateSuccessMsg : null;
+              }
+            }
+          }
+        }
+
         // 4) When standalone `.vv` / `.vv2` / `.vb` (not quoting a specific message), return latest cached View-Once
         if (!ctx?.stanzaId && !isVv3) {
           let cachedVoRec: SavedMediaRecord | undefined;
@@ -4097,8 +4487,8 @@ export class WhatsAppBotManager {
           const linkedPlatform = this.getLinkedPlatform() || 'unknown';
           const isWebSession = this.companionMode === 'web';
           const modeAdvice = isWebSession
-            ? `\n• *Linked As:* *Ubuntu (Chrome)* (platform: \`${linkedPlatform}\`)\n• *Why:* WhatsApp's servers stripped the media key (\`unavailable type="view_once"\`) from this Web companion session and the primary phone declined PDO resend for View-Once.\n• *What you can do:* If you linked previously under an older profile, click *Unlink Device* and re-pair. If your phone is on regular WhatsApp (not Business) and you want to test Android Companion mode, select *QR Code → Android* on the Connect panel (note: WhatsApp blocks Android Companion linking on many accounts/cloud IPs).`
-            : `\n• *Linked As:* *Android Companion* (platform: \`${linkedPlatform}\`)\n• WhatsApp's servers withheld View-Once keys for this message and the phone did not return a PDO resend. Reply to a fresh incoming View-Once before opening it on your phone.`;
+            ? `\n• *Linked As:* *Ubuntu (Chrome)* (platform: \`${linkedPlatform}\`)\n• *Why:* WhatsApp's servers stripped the media key (\`unavailable type="view_once"\`) because this session is linked as Web Chrome instead of an Android Companion.\n• *How to Fix:* Click *Unlink Device* on the Connect tab and re-pair via *QR Code → Android (.vv)* (or *WA Business* if you use WhatsApp Business) so WhatsApp sends View-Once keys.`
+            : `\n• *Linked As:* *${this.getCompanionLabel(this.companionMode)}* (platform: \`${linkedPlatform}\`)\n• WhatsApp's servers withheld View-Once keys for this message and the phone did not return a PDO resend. Reply to a fresh incoming View-Once before opening it on your phone (if you linked earlier under Ubuntu/Chrome or Safari, click *Unlink Device* and re-pair once).`;
           return `🔓 *View-Once Extractor (${p}${cmd})*\nWhatsApp withheld the encryption key for that View-Once message (\`view_once_unavailable\`) and the phone did not return a PDO resend.${modeAdvice}${enableHint}`;
         }
 
@@ -4731,6 +5121,154 @@ export class WhatsAppBotManager {
       }
     }
 
+    // Real Music & Audio Downloader (.play <song>, .song, .music, .mp3, .ytmp3)
+    if (
+      cmd === 'play' ||
+      cmd === 'song' ||
+      cmd === 'music' ||
+      cmd === 'mp3' ||
+      cmd === 'yta' ||
+      cmd === 'ytmp3'
+    ) {
+      const targetArg = args.trim();
+      const firstWordArg = targetArg.split(/\s+/)[0]?.toLowerCase() || '';
+      const isGameLaunch =
+        cmd === 'play' &&
+        targetArg &&
+        GAMES_CATALOG.some(
+          (g) => g.slug === firstWordArg || g.title.toLowerCase() === targetArg.toLowerCase() || g.engine === firstWordArg
+        );
+
+      if (!isGameLaunch) {
+        const queryOrUrl = targetArg || this.chatAdapterMemory.get(chatId)?.lastUrl || '';
+        if (!queryOrUrl) {
+          return `🎵 *Music Downloader*\nSend \`${p}play <song name or link>\` (e.g. \`${p}play Burna Boy Last Last\` or \`${p}play <TikTok link>\`).`;
+        }
+        const outcome = await downloadMusicFromUrlOrQuery(queryOrUrl);
+        if (outcome.kind === 'audio') {
+          const infoLine = `🎵 *${outcome.title}*${outcome.artist ? ` — ${outcome.artist}` : ''}\n🎧 Source: *${outcome.sourceName}* (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)${
+            outcome.youtubeUrl ? `\n🔗 ${outcome.youtubeUrl}` : outcome.sourceUrl ? `\n🔗 ${outcome.sourceUrl}` : ''
+          }`;
+          if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+            try {
+              const sentAudio = await this.sock.sendMessage(
+                wireJid,
+                {
+                  audio: outcome.buffer,
+                  mimetype: outcome.mimetype,
+                  fileName: `${outcome.title.replace(/[^\w\s-]/g, '').slice(0, 40) || 'song'}.mp3`,
+                  ptt: false,
+                },
+                rawMsg ? { quoted: rawMsg } : undefined
+              );
+              this.trackSentMessage(sentAudio?.key?.id, sentAudio?.key, wireJid, sentAudio);
+              return infoLine;
+            } catch (err) {
+              return `${infoLine}\n_(Audio upload skipped: ${err instanceof Error ? err.message : 'Error'})_`;
+            }
+          }
+          return `${infoLine}\n✅ Audio ready (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB ${outcome.mimetype}).`;
+        }
+        if (outcome.kind === 'links') {
+          const linkList = outcome.links.map((l) => `• *${l.label}:* ${l.url}`).join('\n');
+          return `🎵 *${outcome.title}*\n${outcome.summary}${linkList ? `\n\n${linkList}` : ''}`;
+        }
+        return `🎵 *${outcome.title}* ready.`;
+      }
+    }
+
+    // Real Video & Link Media Downloader (.video, .mp4, .tiktok, .tt, .ig, .instagram, .ytmp4, .dl, .download, .media)
+    if (
+      cmd === 'video' ||
+      cmd === 'mp4' ||
+      cmd === 'ytv' ||
+      cmd === 'ytmp4' ||
+      cmd === 'tiktok' ||
+      cmd === 'tt' ||
+      cmd === 'ig' ||
+      cmd === 'instagram' ||
+      cmd === 'fb' ||
+      cmd === 'twitter' ||
+      cmd === 'x' ||
+      cmd === 'dl' ||
+      cmd === 'download' ||
+      cmd === 'media'
+    ) {
+      const targetArg = args.trim() || this.chatAdapterMemory.get(chatId)?.lastUrl || '';
+      if (!targetArg) {
+        return `🎬 *Video & Media Downloader*\nSend \`${p}video <topic or TikTok/MP4 link>\` or \`${p}dl <any media link>\`.`;
+      }
+      const outcome = await downloadVideoFromUrlOrQuery(targetArg);
+      if (outcome.kind === 'video') {
+        const cap = outcome.caption || `🎬 *${outcome.title}* (${outcome.sourceName})`;
+        if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+          try {
+            const videoPayload = {
+              video: outcome.buffer,
+              mimetype: outcome.mimetype,
+              gifPlayback: false,
+              caption: cap,
+              ...(outcome.jpegThumbnail ? { jpegThumbnail: outcome.jpegThumbnail } : {}),
+              ...(outcome.width ? { width: outcome.width } : {}),
+              ...(outcome.height ? { height: outcome.height } : {}),
+              ...(outcome.seconds ? { seconds: outcome.seconds } : {}),
+            };
+            const sentVid = await this.sock.sendMessage(
+              wireJid,
+              videoPayload,
+              rawMsg ? { quoted: rawMsg } : undefined
+            );
+            this.trackSentMessage(sentVid?.key?.id, sentVid?.key, wireJid, sentVid);
+            return null;
+          } catch (err) {
+            return `${cap}\n_(Video upload failed: ${err instanceof Error ? err.message : 'Error'})_`;
+          }
+        }
+        return `${cap}\n✅ Video ready (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB ${outcome.mimetype}).`;
+      }
+      if (outcome.kind === 'audio') {
+        if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+          const sentAud = await this.sock.sendMessage(
+            wireJid,
+            { audio: outcome.buffer, mimetype: outcome.mimetype, ptt: false },
+            rawMsg ? { quoted: rawMsg } : undefined
+          );
+          this.trackSentMessage(sentAud?.key?.id, sentAud?.key, wireJid, sentAud);
+        }
+        return `🎵 *${outcome.title}* (${outcome.sourceName}, ${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)`;
+      }
+      if (outcome.kind === 'image') {
+        if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+          const sentImg = await this.sock.sendMessage(
+            wireJid,
+            { image: outcome.buffer, caption: outcome.title },
+            rawMsg ? { quoted: rawMsg } : undefined
+          );
+          this.trackSentMessage(sentImg?.key?.id, sentImg?.key, wireJid, sentImg);
+          return null;
+        }
+        return `🖼️ *${outcome.title}* (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)`;
+      }
+      const linkList = outcome.links.map((l) => `• *${l.label}:* ${l.url}`).join('\n');
+      return `🎬 *${outcome.title}*\n${outcome.summary}${linkList ? `\n\n${linkList}` : ''}`;
+    }
+
+    // Smart Browser Media Shortcut: if .browse/.open gets a TikTok or direct MP4/MP3 link, deliver real media directly!
+    if (cmd === 'browse' || cmd === 'open' || cmd === 'url' || cmd === 'web') {
+      const linkUrls = extractUrlsFromText(args);
+      const primaryUrl = linkUrls[0];
+      if (primaryUrl) {
+        if (/tiktok\.com|vt\.tiktok\.com|vm\.tiktok\.com|\.(?:mp4|mov|webm)(?:\?|$)/i.test(primaryUrl)) {
+          return this.processIncomingText(chatId, `${p}dl ${primaryUrl}`, senderName, senderId, forceAiFallback, rawMsg, true, meta, wireJid);
+        }
+        if (/\.(?:mp3|m4a|ogg|wav)(?:\?|$)/i.test(primaryUrl)) {
+          return this.processIncomingText(chatId, `${p}play ${primaryUrl}`, senderName, senderId, forceAiFallback, rawMsg, true, meta, wireJid);
+        }
+        const focus = args.replace(primaryUrl, '').replace(primaryUrl.replace(/^https?:\/\//i, ''), '').trim();
+        return openAnyLink(primaryUrl, focus);
+      }
+    }
+
     if (cmd === 'trt' || cmd === 'tr' || cmd === 't' || cmd === 'translate') {
       if (!this.isPluginOn('trt')) return 'Translator plugin is currently disabled.';
       const firstSpace = args.indexOf(' ');
@@ -5050,7 +5588,7 @@ GAMES=${GAMES_CATALOG.length}`;
 
   public getVvDiagnostics(): {
     mode: string | null;
-    companionMode: 'android' | 'web';
+    companionMode: CompanionMode;
     linkedPlatform: string | null;
     connectionState: ConnectionState;
     antivvConfig: {
@@ -5110,6 +5648,16 @@ GAMES=${GAMES_CATALOG.length}`;
         }
         if (Array.isArray(parsed.notes)) {
           this.botMemory.notes = parsed.notes.filter((n): n is string => typeof n === 'string').slice(-30);
+        }
+        if (parsed.learned && typeof parsed.learned === 'object' && !Array.isArray(parsed.learned)) {
+          const cleanLearned: Record<string, string> = {};
+          for (const [k, v] of Object.entries(parsed.learned)) {
+            if (typeof v === 'string') cleanLearned[k.toLowerCase()] = v;
+          }
+          this.botMemory.learned = cleanLearned;
+        }
+        if (parsed.users && typeof parsed.users === 'object' && !Array.isArray(parsed.users)) {
+          this.botMemory.users = parsed.users;
         }
       }
     } catch {
@@ -5188,7 +5736,7 @@ GAMES=${GAMES_CATALOG.length}`;
       const lastDiag = this.vvDiagLogs[0]
         ? `${this.vvDiagLogs[0].event} (${this.vvDiagLogs[0].detail})`
         : this.lastVvDiagnostic || 'No View-Once received yet this session';
-      return `Here's my live View-Once check, ${owner}:\n• *Linked Profile:* \`${this.companionMode === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}\` (platform: \`${linkedPlatform}\`)\n• *Anti-VV Mode:* \`${cfg.mode}\` → \`${cfg.dest}\`${cfg.scope ? ` (${cfg.scope})` : ''}\n• *Unlocked so far:* ${this.savedViewOnceCount} · *Vault:* ${this.mediaVault.size} items\n• *Blocked by WhatsApp (no key):* ${this.unavailableViewOnceIds.size}\n• *Last trace:* ${lastDiag}\n\nTip: Run \`${p}vvdiag\` for the full trace, or reply to a fresh View-Once with \`${p}vv\` (or \`${p}vv2\` for DM).`;
+      return `Here's my live View-Once check, ${owner}:\n• *Linked Profile:* \`${this.getCompanionLabel(this.companionMode)}\` (platform: \`${linkedPlatform}\`)\n• *Anti-VV Mode:* \`${cfg.mode}\` → \`${cfg.dest}\`${cfg.scope ? ` (${cfg.scope})` : ''}\n• *Unlocked so far:* ${this.savedViewOnceCount} · *Vault:* ${this.mediaVault.size} items\n• *Blocked by WhatsApp (no key):* ${this.unavailableViewOnceIds.size}\n• *Last trace:* ${lastDiag}\n\nTip: Run \`${p}vvdiag\` for the full trace, or reply to a fresh View-Once with \`${p}vv\` (or \`${p}vv2\` for DM).`;
     }
 
     if (/\b(what'?s\s+my\s+name|who\s+am\s+i|do\s+you\s+know\s+my\s+name)\b/i.test(low)) {
@@ -5474,13 +6022,17 @@ GAMES=${GAMES_CATALOG.length}`;
 
     const history = this.mChatHistoryByChat.get(chatId) || [];
     const uptimeMin = Math.floor(process.uptime() / 60);
+    const notesContext =
+      this.botMemory.notes.length > 0
+        ? ` Saved owner notes: ${this.botMemory.notes.slice(-5).join('; ')}.`
+        : '';
     const liveBotContext =
-      `Live bot status right now: connected=${this.connectionState}, owner=${senderName}, mode=${this.botMode}, uptime=${uptimeMin}m, antivv=${this.antivvConfig.mode} (${this.antivvConfig.dest}), deletedTextsSaved=${this.deletedTexts.length}, viewOnceUnlocked=${this.savedViewOnceCount}, mediaVault=${this.mediaVault.size}, activeGameInChat=${hasActiveChatGame(chatId)}.`;
+      `Live bot status right now: connected=${this.connectionState}, owner=${this.getDisplayOwnerName(senderName)}, mode=${this.botMode}, uptime=${uptimeMin}m, antivv=${this.antivvConfig.mode} (${this.antivvConfig.dest}), deletedTextsSaved=${this.deletedTexts.length}, viewOnceUnlocked=${this.savedViewOnceCount}, mediaVault=${this.mediaVault.size}, activeGameInChat=${hasActiveChatGame(chatId)}.${notesContext}`;
 
     const conversationalInstruction =
       chatMode === 'bot'
-        ? `You are WASBOT, ${senderName}'s personal WhatsApp bot and close chat companion. Chat directly with ${senderName} like a real, witty, loyal WhatsApp friend — NEVER say "As an AI" or give robotic assistant disclaimers or command menus unless asked. You actually live inside their WhatsApp and know your own live status (${liveBotContext}). Keep replies natural, conversational, warm, and WhatsApp-sized.`
-        : `You are chatting normally with ${senderName} on WhatsApp. Reply like a sharp, friendly, natural human — warm, clear, direct, and concise. Do NOT add robotic headers, bot titles, or command menus unless the user asks for commands. (${liveBotContext})`;
+        ? `You are ${this.botMemory.botName || 'WASBOT'}, ${this.getDisplayOwnerName(senderName)}'s unlimited personal WhatsApp assistant & close chat companion. Understand English, Nigerian Pidgin, slang, links, media questions, and casual talk naturally. NEVER say "As an AI" or complain about limits — just help or converse warmly like a sharp, loyal WhatsApp friend. You can also mention live web info when searched. (${liveBotContext})`
+        : `You are chatting normally with ${this.getDisplayOwnerName(senderName)} on WhatsApp. Reply like a sharp, friendly, natural human (understands English, Nigerian Pidgin, slang, links, and live topics) — warm, clear, direct, and concise. Do NOT add robotic headers or command menus unless asked. (${liveBotContext})`;
 
     const res = await askGemini(effectivePrompt, {
       systemInstruction: conversationalInstruction,
@@ -5489,13 +6041,33 @@ GAMES=${GAMES_CATALOG.length}`;
       imageMimeType: quotedImageMime,
       timeoutMs: 12000,
       conversational: true,
+      useSearchGrounding: true,
+      useUrlContext: true,
       senderName,
     });
+
+    // If Gemini is offline / unconfigured and returned generic offline prompt banner, smoothly use rich local Bot Buddy chat!
+    let finalReplyText = res.text;
+    if (
+      res.model === 'wasbot-offline-smart-brain' &&
+      (res.text.includes('GEMINI_API_KEY') || res.text.includes('currently in offline mode'))
+    ) {
+      const buddyReply = await this.handleBotBuddyChat(
+        chatId,
+        wireJid,
+        prompt,
+        senderName,
+        senderId,
+        rawMsg,
+        meta
+      );
+      if (buddyReply) finalReplyText = buddyReply;
+    }
 
     const updatedHistory = [
       ...history,
       { role: 'user' as const, text: effectivePrompt },
-      { role: 'model' as const, text: res.text },
+      { role: 'model' as const, text: finalReplyText },
     ].slice(-12);
     this.mChatHistoryByChat.set(chatId, updatedHistory);
     if (this.mChatHistoryByChat.size > 80) {
@@ -5503,6 +6075,6 @@ GAMES=${GAMES_CATALOG.length}`;
       if (oldest) this.mChatHistoryByChat.delete(oldest);
     }
 
-    return res.text;
+    return finalReplyText;
   }
 }

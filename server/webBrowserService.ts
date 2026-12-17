@@ -6,8 +6,8 @@ import { isOfflineModeForced, smartOfflineAnswer } from './smartOfflineBrain.ts'
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 WASBOT-Browser/1.0';
 const MAX_FETCH_BYTES = 1_200_000;
-const FETCH_TIMEOUT_MS = 8500;
-const MAX_REDIRECTS = 3;
+const FETCH_TIMEOUT_MS = 9000;
+const MAX_REDIRECTS = 6;
 
 export interface PendingDetailRequest {
   cmd: string;
@@ -48,7 +48,10 @@ export function looksLikeUrl(input: string): boolean {
   if (!s || /\s/.test(s)) return false;
   if (/^https?:\/\//i.test(s)) return true;
   if (/^www\.[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(s)) return true;
-  return /^[a-z0-9-]+(\.[a-z]{2,12})(\/[^\s]*)?$/i.test(s);
+  if (!s.includes('/') && /\.(?:png|jpe?g|gif|webp|mp4|mov|webm|mp3|m4a|wav|ogg|pdf|zip|json|txt|ts|tsx|js|css|svg)$/i.test(s)) {
+    return false;
+  }
+  return /^(?:[a-z0-9-]+\.)+[a-z]{2,16}(?:\/[^\s]*)?$/i.test(s);
 }
 
 export function normalizeUserUrl(raw: string): string {
@@ -180,18 +183,38 @@ function stripTags(html: string): string {
 function extractReadablePage(html: string, pageUrl: string): {
   title: string;
   description: string;
+  ogImage: string;
   headings: string[];
   excerpt: string;
   links: Array<{ text: string; url: string }>;
 } {
+  const ogTitleMatch =
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i) ||
+    html.match(/<meta[^>]+content=["']([\s\S]*?)["'][^>]+property=["']og:title["'][^>]*>/i);
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const title = titleMatch ? stripTags(titleMatch[1]).slice(0, 140) : new URL(pageUrl).hostname;
+  const title = (
+    (titleMatch ? stripTags(titleMatch[1]) : '') ||
+    (ogTitleMatch ? stripTags(ogTitleMatch[1]) : '') ||
+    new URL(pageUrl).hostname
+  ).slice(0, 140);
 
   const descMatch =
     html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i) ||
     html.match(/<meta[^>]+content=["']([\s\S]*?)["'][^>]+name=["']description["'][^>]*>/i) ||
     html.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i);
   const description = descMatch ? stripTags(descMatch[1]).slice(0, 260) : '';
+
+  const ogImgMatch =
+    html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([\s\S]*?)["'][^>]*>/i) ||
+    html.match(/<meta[^>]+content=["']([\s\S]*?)["'][^>]+property=["']og:image["'][^>]*>/i);
+  let ogImage = '';
+  if (ogImgMatch?.[1]) {
+    try {
+      ogImage = new URL(decodeHtmlEntities(ogImgMatch[1].trim()), pageUrl).toString();
+    } catch {
+      ogImage = '';
+    }
+  }
 
   const headings: string[] = [];
   const headingRegex = /<(?:h1|h2|h3)[^>]*>([\s\S]*?)<\/(?:h1|h2|h3)>/gi;
@@ -241,7 +264,145 @@ function extractReadablePage(html: string, pageUrl: string): {
   const fallbackBody = stripTags(cleanedHtml).slice(0, 1800);
   const excerpt = (textBlocks.length > 0 ? textBlocks.join('\n• ') : fallbackBody).slice(0, 1800);
 
-  return { title, description, headings, excerpt, links };
+  return { title, description, ogImage, headings, excerpt, links };
+}
+
+async function openLinkWithGeminiFallback(url: string, focusDetails?: string): Promise<string | null> {
+  if (!(process.env.GEMINI_API_KEY || '').trim() || isOfflineModeForced()) {
+    return null;
+  }
+  try {
+    const normalized = normalizeUserUrl(url);
+    const focus = (focusDetails || '').trim();
+    const aiRes = await askGemini(
+      `Open and read this exact webpage link: ${normalized}\n${
+        focus
+          ? `Specifically answer/summarize: "${focus}".`
+          : 'Summarize what this link is about, key points, main links/facts, and any useful details cleanly for WhatsApp.'
+      }`,
+      {
+        useUrlContext: true,
+        useSearchGrounding: true,
+        timeoutMs: 11_000,
+      }
+    );
+    if (aiRes.model === 'wasbot-offline-smart-brain') return null;
+    return `🌐 *Web Link Opened*\n🔗 ${normalized}\n\n${aiRes.text}`;
+  } catch {
+    return null;
+  }
+}
+
+const BLOCKED_PAGE_PATTERN =
+  /just a moment|attention required|cloudflare|enable javascript|access denied|temporarily blocked|misusing this feature|log in or sign up|you must log in|unsupported browser|browser is not supported|verify you are human|captcha|something went wrong/i;
+
+async function fetchViaJinaReader(
+  validatedUrl: string
+): Promise<{ title: string; summary: string; links: Array<{ text: string; url: string }> } | null> {
+  try {
+    const res = await safeFetchText(`https://r.jina.ai/${validatedUrl}`, {
+      'X-No-Cache': 'true',
+      Accept: 'text/plain,text/markdown,*/*;q=0.8',
+    });
+    if (res.status >= 400 || !res.body || res.body.trim().length < 40) return null;
+
+    const titleMatch = res.body.match(/^Title:\s*(.+)$/im);
+    const title = (titleMatch?.[1] || new URL(validatedUrl).hostname).trim().slice(0, 140);
+    const mdMarker = 'Markdown Content:';
+    const mdIdx = res.body.indexOf(mdMarker);
+    const rawContent = (mdIdx !== -1 ? res.body.slice(mdIdx + mdMarker.length) : res.body).trim();
+
+    if (!rawContent || BLOCKED_PAGE_PATTERN.test(rawContent.slice(0, 350))) {
+      return null;
+    }
+
+    const links: Array<{ text: string; url: string }> = [];
+    const mdLinkRe = /(!)?\[([^\]]{2,60})\]\((https?:\/\/[^\s)]+)\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = mdLinkRe.exec(rawContent)) !== null && links.length < 5) {
+      if (m[1]) continue; // skip markdown image embeds ![alt](url)
+      const label = m[2].replace(/\s+/g, ' ').trim();
+      const url = m[3].trim();
+      if (label && url && !links.some((l) => l.url === url)) {
+        links.push({ text: label, url });
+      }
+    }
+
+    const cleanedLines = rawContent
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[#>*\s-]+/, '').trim())
+      .filter((l) => l.length >= 4 && !/^=+$|^[-_*]{3,}$/.test(l));
+
+    const summary = Array.from(new Set(cleanedLines)).slice(0, 12).join('\n• ').slice(0, 1400);
+    if (!summary) return null;
+    return { title, summary, links };
+  } catch {
+    return null;
+  }
+}
+
+async function openBlockedLinkFallback(
+  rawOrFinalUrl: string,
+  focusDetails?: string
+): Promise<string | null> {
+  let normalizedUrl = normalizeUserUrl(rawOrFinalUrl);
+  let hostname = '';
+  try {
+    const parsed = await validateSafeExternalUrl(normalizedUrl);
+    normalizedUrl = parsed.toString();
+    hostname = parsed.hostname.replace(/^www\./i, '');
+  } catch {
+    return null;
+  }
+
+  const geminiOpen = await openLinkWithGeminiFallback(normalizedUrl, focusDetails);
+  if (geminiOpen) return geminiOpen;
+
+  const [jina, ddg] = await Promise.all([
+    fetchViaJinaReader(normalizedUrl),
+    fetchDuckDuckGoResults(focusDetails ? `${hostname} ${focusDetails}` : hostname).catch(() => ({
+      abstract: '',
+      abstractUrl: '',
+      hits: [],
+    })),
+  ]);
+
+  const brand = hostname.split('.')[0] || hostname;
+  const wikiOverview =
+    !ddg.abstract && brand.length >= 2 ? await fetchLiveWiki(brand, true).catch(() => '') : '';
+
+  if (jina || ddg.abstract || ddg.hits.length > 0 || wikiOverview) {
+    const displayTitle = jina?.title && !/^(?:log in|sign in|sign up)/i.test(jina.title)
+      ? jina.title
+      : hostname;
+    const sections: string[] = [`🌐 *${displayTitle}*`, `🔗 ${normalizedUrl}`];
+
+    if (ddg.abstract) {
+      sections.push(`\n*Site Overview:* ${ddg.abstract.slice(0, 500)}`);
+    } else if (wikiOverview) {
+      const cleanWiki = wikiOverview.replace(/^📖 \*Wikipedia:[^\n]*\n\n/, '').split('\n\n🔗 ')[0];
+      if (cleanWiki) sections.push(`\n*Site Overview:* ${cleanWiki.slice(0, 480)}`);
+    }
+
+    if (jina?.summary && jina.summary.length > 40) {
+      sections.push(`\n*Live Page Snapshot:*\n• ${jina.summary.slice(0, 900)}${jina.summary.length > 900 ? '...' : ''}`);
+    }
+
+    const mergedLinks = [
+      ...(ddg.hits || []).slice(0, 3).map((h) => `• ${h.title}: ${h.url}`),
+      ...(jina?.links || []).slice(0, 3).map((l) => `• ${l.text}: ${l.url}`),
+    ];
+    if (mergedLinks.length > 0) {
+      sections.push(`\n*Related Links:*\n${Array.from(new Set(mergedLinks)).slice(0, 4).join('\n')}`);
+    }
+
+    sections.push(`\n_Tip: Reply with \`.search <topic> ${hostname}\` to search public pages on ${hostname}._`);
+    return sections.join('\n');
+  }
+
+  return null;
 }
 
 export async function browseWebPage(rawUrl: string, focusDetails?: string): Promise<string> {
@@ -254,22 +415,46 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
   try {
     const page = await safeFetchText(rawUrl);
     if (page.status >= 400) {
+      const fallback = await openBlockedLinkFallback(page.finalUrl, focusDetails);
+      if (fallback) return fallback;
       return `🌐 *Browser (${page.status}):* Could not open \`${page.finalUrl}\` (HTTP ${page.status}).`;
     }
 
-    if (page.contentType.includes('application/json') || page.contentType.includes('text/plain')) {
+    if (
+      page.contentType.includes('application/json') ||
+      page.contentType.includes('text/plain') ||
+      page.contentType.includes('xml')
+    ) {
       const preview = page.body.trim().slice(0, 1200);
       return `🌐 *Browser View:* \`${page.finalUrl}\`\n\n\`\`\`\n${preview}${page.body.length > 1200 ? '\n...' : ''}\n\`\`\``;
     }
 
+    if (
+      page.contentType &&
+      !page.contentType.includes('text/html') &&
+      !page.contentType.includes('application/xhtml')
+    ) {
+      const geminiOpen = await openLinkWithGeminiFallback(page.finalUrl, focusDetails);
+      if (geminiOpen) return geminiOpen;
+      return `🌐 *Direct File Link:* \`${page.finalUrl}\`\n• *Type:* \`${page.contentType}\`\n• Tip: Use \`.dl ${page.finalUrl}\` if this is audio, video, or an image.`;
+    }
+
     const parsed = extractReadablePage(page.body, page.finalUrl);
     const focus = (focusDetails || '').trim();
+    const looksBlockedOrEmpty =
+      BLOCKED_PAGE_PATTERN.test(`${parsed.title} ${parsed.description} ${parsed.excerpt.slice(0, 300)}`) ||
+      (!parsed.description && parsed.excerpt.trim().length < 60 && parsed.headings.length === 0);
+
+    if (looksBlockedOrEmpty) {
+      const fallback = await openBlockedLinkFallback(page.finalUrl, focusDetails);
+      if (fallback) return fallback;
+    }
 
     if (focus && (process.env.GEMINI_API_KEY || '').trim()) {
       try {
         const aiSummary = await askGemini(
           `Summarize the webpage below specifically focusing on: "${focus}".\nTitle: ${parsed.title}\nURL: ${page.finalUrl}\nDescription: ${parsed.description}\nContent:\n${parsed.excerpt.slice(0, 2200)}`,
-          { timeoutMs: 8500 }
+          { timeoutMs: 8500, useUrlContext: true }
         );
         const topLinks = parsed.links
           .slice(0, 3)
@@ -289,17 +474,23 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
       sections.push(`\n*Key Sections:*\n${parsed.headings.slice(0, 4).map((h) => `• ${h}`).join('\n')}`);
     }
     if (parsed.excerpt) {
-      sections.push(`\n*Page Content:*\n${parsed.excerpt.slice(0, 750)}${parsed.excerpt.length > 750 ? '...' : ''}`);
+      sections.push(`\n*Page Content:*\n${parsed.excerpt.slice(0, 850)}${parsed.excerpt.length > 850 ? '...' : ''}`);
     }
     if (parsed.links.length > 0) {
       sections.push(`\n*Links on Page:*\n${parsed.links.slice(0, 4).map((l) => `• ${l.text}: ${l.url}`).join('\n')}`);
     }
-    sections.push(`\n_Tip: Reply with \`.browse ${page.finalUrl}\` or ask another search!_`);
+    sections.push(`\n_Tip: Reply with \`.browse ${page.finalUrl} <question>\` or \`.dl ${page.finalUrl}\` for media!_`);
     return sections.join('\n');
   } catch (err) {
+    const fallback = await openBlockedLinkFallback(rawUrl, focusDetails);
+    if (fallback) return fallback;
     const msg = err instanceof Error ? err.message : 'Unable to reach website.';
     return `🌐 *Browser Error:* ${msg}\n\n${smartOfflineAnswer(`${rawUrl} ${focusDetails || ''}`.trim())}`;
   }
+}
+
+export async function openAnyLink(rawUrl: string, focusDetails?: string): Promise<string> {
+  return browseWebPage(rawUrl, focusDetails);
 }
 
 interface SearchHit {

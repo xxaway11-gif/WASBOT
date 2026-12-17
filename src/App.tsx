@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import type {
   ActiveTab,
+  CompanionMode,
   KeepAliveStatus,
   MultiplayerRoomPublic,
   SystemMetrics,
@@ -205,14 +206,14 @@ export default function App() {
     return data.reply;
   };
 
-  const handleConnectQR = async (companionMode: 'android' | 'web' = 'web') => {
+  const handleConnectQR = async (companionMode: CompanionMode = 'android') => {
     const data = await postJson<{ state: WhatsAppPublicState }>('/api/whatsapp/connect-qr', {
       companionMode,
     });
     setWhatsapp(data.state);
   };
 
-  const handleConnectPhone = async (phoneNumber: string, companionMode: 'android' | 'web' = 'web') => {
+  const handleConnectPhone = async (phoneNumber: string, companionMode: CompanionMode = 'android') => {
     const data = await postJson<{ state: WhatsAppPublicState }>('/api/whatsapp/connect-phone', {
       phoneNumber,
       companionMode,

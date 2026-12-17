@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import type { WhatsAppPublicState } from '../types/wasbot';
+import type { CompanionMode, WhatsAppPublicState } from '../types/wasbot';
 import { QrCode, Smartphone, Unplug, KeyRound, Copy, Check, RefreshCw } from 'lucide-react';
 
 interface ConnectPanelProps {
   whatsapp: WhatsAppPublicState;
-  onConnectQR: (companionMode: 'android' | 'web') => Promise<void>;
-  onConnectPhone: (phone: string, companionMode: 'android' | 'web') => Promise<void>;
+  onConnectQR: (companionMode: CompanionMode) => Promise<void>;
+  onConnectPhone: (phone: string, companionMode: CompanionMode) => Promise<void>;
   onDisconnect: () => Promise<void>;
   onUpdateSettings: (opts: { prefix?: string; botMode?: 'public' | 'private'; afkReason?: string | null }) => Promise<void>;
   onExportSession: () => Promise<string>;
@@ -21,8 +21,8 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
   onExportSession,
   onRestoreSession,
 }) => {
-  const [method, setMethod] = useState<'qr' | 'phone' | 'session'>('phone');
-  const [companionMode, setCompanionMode] = useState<'android' | 'web'>('web');
+  const [method, setMethod] = useState<'qr' | 'phone' | 'session'>('qr');
+  const [companionMode, setCompanionMode] = useState<CompanionMode>('android');
   const [phoneInput, setPhoneInput] = useState('');
   const [sessionInput, setSessionInput] = useState('');
   const [exportedSession, setExportedSession] = useState<string | null>(null);
@@ -52,7 +52,7 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
     setBusy(true);
     setErrorMsg(null);
     try {
-      await onConnectPhone(phoneInput, 'web');
+      await onConnectPhone(phoneInput, companionMode);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to request pairing code');
     } finally {
@@ -188,40 +188,53 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
             </div>
           )}
 
-          {whatsapp.connectionState !== 'connected' && method === 'qr' && (
+          {whatsapp.connectionState !== 'connected' && (method === 'qr' || method === 'phone') && (
             <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70">
               <div className="text-xs">
                 <div className="font-semibold text-slate-900 dark:text-white">
-                  QR Device Profile
+                  Device Profile
                 </div>
                 <div className="text-slate-500 dark:text-slate-400">
-                  {companionMode === 'web'
-                    ? 'Ubuntu (Chrome) — default reliable profile for .vv & media.'
-                    : 'Android Companion (Regular WhatsApp only).'}
+                  {companionMode === 'android'
+                    ? 'Android Companion (Levanter .vv profile — full View-Once keys).'
+                    : companionMode === 'smb_android'
+                    ? 'WhatsApp Business Android Companion (for WA Business .vv).'
+                    : 'Ubuntu (Chrome) — fallback if Android is blocked (WhatsApp strips .vv keys).'}
                 </div>
               </div>
-              <div className="inline-flex p-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setCompanionMode('web')}
-                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                    companionMode === 'web'
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Ubuntu (Chrome)
-                </button>
+              <div className="inline-flex flex-wrap p-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
                   onClick={() => setCompanionMode('android')}
                   className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
                     companionMode === 'android'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Android (.vv)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompanionMode('smb_android')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                    companionMode === 'smb_android'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  WA Business
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompanionMode('web')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                    companionMode === 'web'
                       ? 'bg-slate-900 dark:bg-slate-700 text-white'
                       : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
-                  Android
+                  Ubuntu (Chrome)
                 </button>
               </div>
             </div>
@@ -234,7 +247,11 @@ export const ConnectPanel: React.FC<ConnectPanelProps> = ({
                   Active WhatsApp Session
                 </div>
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-900/10 dark:bg-white/10 text-slate-700 dark:text-slate-200">
-                  {whatsapp.companionMode === 'android' ? 'Android Companion' : 'Ubuntu (Chrome)'}
+                  {whatsapp.companionMode === 'smb_android'
+                    ? 'WA Business (Android)'
+                    : whatsapp.companionMode === 'android'
+                    ? 'Android Companion'
+                    : 'Ubuntu (Chrome)'}
                   {whatsapp.linkedPlatform ? ` · ${whatsapp.linkedPlatform}` : ''}
                 </span>
               </div>

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WASocket } from 'baileys';
 import type { RpgSceneKind, RpgViewMode, RpgVisualScene } from './rpgBoardRenderer.ts';
 
 // ═══════════════════════════════ PATHS ═══════════════════════════════

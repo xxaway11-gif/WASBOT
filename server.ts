@@ -14,7 +14,7 @@ if (fs.existsSync(levanterConfigEnv)) {
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { KeepAliveEngine } from './server/keepAlive.ts';
-import { WhatsAppBotManager } from './server/whatsappManager.ts';
+import { WhatsAppBotManager, type CompanionMode } from './server/whatsappManager.ts';
 import { askGemini } from './server/geminiService.ts';
 import {
   GAMES_CATALOG,
@@ -467,9 +467,12 @@ async function bootstrap() {
   });
 
   // WhatsApp Connection Routes
+  const parseCompanionMode = (raw: unknown): CompanionMode =>
+    raw === 'web' ? 'web' : raw === 'smb_android' ? 'smb_android' : 'android';
+
   app.post('/api/whatsapp/connect-qr', async (req, res) => {
     try {
-      const companionMode = req.body?.companionMode === 'android' ? 'android' : 'web';
+      const companionMode = parseCompanionMode(req.body?.companionMode);
       const state = await botManager.connectWithQR(companionMode);
       res.json({ ok: true, state });
     } catch (err) {
@@ -480,7 +483,8 @@ async function bootstrap() {
   app.post('/api/whatsapp/connect-phone', async (req, res) => {
     try {
       const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : '';
-      const state = await botManager.connectWithPhone(phoneNumber, 'web');
+      const companionMode = parseCompanionMode(req.body?.companionMode);
+      const state = await botManager.connectWithPhone(phoneNumber, companionMode);
       res.json({ ok: true, state });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Pairing failed' });

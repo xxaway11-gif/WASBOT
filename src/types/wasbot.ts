@@ -65,10 +65,12 @@ export interface ProtectionAndSyncState {
   lastSyncAt: string | null;
 }
 
+export type CompanionMode = 'android' | 'smb_android' | 'web';
+
 export interface WhatsAppPublicState {
   connectionState: ConnectionState;
   mode: 'qr' | 'phone' | null;
-  companionMode?: 'android' | 'web';
+  companionMode?: CompanionMode;
   linkedPlatform?: string | null;
   qrDataUrl: string | null;
   pairingCode: string | null;
