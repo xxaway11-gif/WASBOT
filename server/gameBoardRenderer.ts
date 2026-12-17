@@ -1,5 +1,10 @@
 import { Resvg } from '@resvg/resvg-js';
 import type { ChatSessionVisualSnapshot } from './gamesEngine.ts';
+import {
+  renderSvgFramesToLiveMp4,
+  resolveResvgFontOptions,
+  type LiveAnimatedVideoResult,
+} from './liveAnimationEncoder.ts';
 
 function esc(str: string): string {
   return String(str)
@@ -10,7 +15,7 @@ function esc(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function renderGridFloor(): string {
+function renderGridFloor(phase = 0): string {
   const lines: string[] = [];
   for (let i = -2; i <= 14; i++) {
     const xTop = 60 + i * 48;
@@ -19,10 +24,11 @@ function renderGridFloor(): string {
       `<line x1="${xTop}" y1="0" x2="${xBot}" y2="760" stroke="#1e2b3d" stroke-width="1.5" opacity="0.85"/>`
     );
   }
-  for (let j = 0; j <= 15; j++) {
-    const y = 30 + j * 50;
+  const offset = phase * 50;
+  for (let j = -1; j <= 15; j++) {
+    const y = 30 + j * 50 + offset;
     lines.push(
-      `<line x1="0" y1="${y}" x2="720" y2="${y - 18}" stroke="#1e2b3d" stroke-width="1.5" opacity="0.85"/>`
+      `<line x1="0" y1="${y.toFixed(1)}" x2="720" y2="${(y - 18).toFixed(1)}" stroke="#1e2b3d" stroke-width="1.5" opacity="0.85"/>`
     );
   }
   return lines.join('\n');
@@ -37,8 +43,8 @@ function render3DStageBox(x: number, y: number, w: number, h: number, accent = '
   `;
 }
 
-function renderHud(snap: ChatSessionVisualSnapshot): string {
-  const cleanTitle = snap.title.length > 26 ? `${snap.title.slice(0, 25)}…` : snap.title;
+function renderHud(snap: ChatSessionVisualSnapshot, phase = 0): string {
+  const cleanTitle = snap.title.length > 24 ? `${snap.title.slice(0, 23)}…` : snap.title;
   const levelColor =
     snap.difficulty === 'Hard' ? '#f43f5e' : snap.difficulty === 'Easy' ? '#34d399' : '#fbbf24';
   const timerLabel = snap.timerEnabled
@@ -48,22 +54,26 @@ function renderHud(snap: ChatSessionVisualSnapshot): string {
     snap.timerEnabled && (snap.secondsRemaining ?? 30) <= 8 ? '#f43f5e' : '#334155';
   const timerColor =
     snap.timerEnabled && (snap.secondsRemaining ?? 30) <= 8 ? '#fb7185' : '#34d399';
+  const livePulse = (0.45 + Math.abs(Math.sin(phase * Math.PI * 2)) * 0.55).toFixed(2);
+  const handAngle = (phase * 360).toFixed(1);
 
   return `
-  <!-- Top 3D HUD Bar -->
+  <!-- Top 3D Live HUD Bar -->
   <g>
     <rect x="20" y="21" width="388" height="40" rx="10" fill="#050b16"/>
     <rect x="20" y="18" width="388" height="40" rx="10" fill="#0f172a" fill-opacity="0.96" stroke="#334155" stroke-width="1.5"/>
-    <text x="34" y="43" font-family="sans-serif" font-size="15" font-weight="800" fill="#34d399">3D</text>
-    <text x="60" y="43" font-family="sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">· ${esc(cleanTitle)}</text>
+    <circle cx="34" cy="38" r="4.5" fill="#22c55e" opacity="${livePulse}"/>
+    <text x="45" y="43" font-family="sans-serif" font-size="14" font-weight="800" fill="#34d399">LIVE</text>
+    <text x="82" y="43" font-family="sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">· ${esc(cleanTitle)}</text>
     <rect x="332" y="25" width="66" height="26" rx="7" fill="${levelColor}" fill-opacity="0.18" stroke="${levelColor}" stroke-width="1"/>
     <text x="365" y="42" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="800" fill="${levelColor}">${esc(snap.difficulty.toUpperCase())}</text>
 
     <rect x="422" y="21" width="96" height="40" rx="10" fill="#050b16"/>
     <rect x="422" y="18" width="96" height="40" rx="10" fill="#0f172a" fill-opacity="0.96" stroke="${timerStroke}" stroke-width="1.5"/>
     <circle cx="442" cy="38" r="6" fill="none" stroke="${timerColor}" stroke-width="2"/>
-    <line x1="442" y1="38" x2="442" y2="34" stroke="${timerColor}" stroke-width="1.8" stroke-linecap="round"/>
-    <line x1="442" y1="38" x2="445" y2="39" stroke="${timerColor}" stroke-width="1.8" stroke-linecap="round"/>
+    <g transform="translate(442, 38) rotate(${handAngle}) translate(-442, -38)">
+      <line x1="442" y1="38" x2="442" y2="33" stroke="${timerColor}" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
     <text x="480" y="43" text-anchor="middle" font-family="monospace" font-size="15" font-weight="800" fill="${timerColor}">${esc(timerLabel)}</text>
 
     <rect x="528" y="21" width="172" height="40" rx="10" fill="#050b16"/>
@@ -85,36 +95,37 @@ function renderFooter(hint: string, snap: ChatSessionVisualSnapshot): string {
   </g>`;
 }
 
-function renderLobby(snap: ChatSessionVisualSnapshot): string {
+function renderLobby(snap: ChatSessionVisualSnapshot, phase = 0): string {
+  const wave = Math.sin(phase * Math.PI * 2);
   const chips = snap.players.slice(0, 8).map((p, idx) => {
     const col = idx % 2;
     const row = Math.floor(idx / 2);
     const cx = 86 + col * 280;
-    const cy = 340 + row * 54;
+    const cy = 340 + row * 54 + Math.sin((phase + idx * 0.14) * Math.PI * 2) * 3;
     return `
-      <rect x="${cx}" y="${cy + 5}" width="264" height="42" rx="10" fill="#064e3b"/>
-      <rect x="${cx}" y="${cy}" width="264" height="42" rx="10" fill="#1e293b" stroke="#34d399" stroke-opacity="0.7" stroke-width="1.8"/>
-      <text x="${cx + 18}" y="${cy + 27}" font-family="sans-serif" font-size="16" font-weight="700" fill="#ffffff">${esc(p.name)} (${esc(snap.mode.toUpperCase())})</text>
+      <rect x="${cx}" y="${(cy + 5).toFixed(1)}" width="264" height="42" rx="10" fill="#064e3b"/>
+      <rect x="${cx}" y="${cy.toFixed(1)}" width="264" height="42" rx="10" fill="#1e293b" stroke="#34d399" stroke-opacity="0.7" stroke-width="1.8"/>
+      <text x="${cx + 18}" y="${(cy + 27).toFixed(1)}" font-family="sans-serif" font-size="16" font-weight="700" fill="#ffffff">${esc(p.name)} (${esc(snap.mode.toUpperCase())})</text>
     `;
   });
 
   return `
   <g>
     ${render3DStageBox(60, 108, 600, 560, '#10b981', '#0f172a')}
-    <rect x="230" y="136" width="260" height="32" rx="16" fill="#10b981" fill-opacity="0.18" stroke="#10b981" stroke-width="1.4"/>
-    <text x="360" y="157" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="800" fill="#6ee7b7">3D MULTIPLAYER LOBBY</text>
+    <rect x="230" y="136" width="260" height="32" rx="16" fill="#10b981" fill-opacity="${(0.18 + Math.abs(wave) * 0.14).toFixed(2)}" stroke="#10b981" stroke-width="1.4"/>
+    <text x="360" y="157" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="800" fill="#6ee7b7">3D LIVE MULTIPLAYER LOBBY</text>
     <text x="360" y="218" text-anchor="middle" font-family="sans-serif" font-size="34" font-weight="900" fill="#ffffff">${esc(snap.title.toUpperCase())}</text>
     <text x="360" y="254" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="700" fill="#94a3b8">Level: ${esc(snap.difficulty)}  ·  Players Joined: ${snap.players.length}</text>
     <line x1="100" y1="286" x2="620" y2="286" stroke="#334155" stroke-width="1.5"/>
     <text x="360" y="320" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="800" fill="#38bdf8">ACTIVE ROSTER (UNLIMITED)</text>
     ${chips.join('\n')}
     <rect x="120" y="582" width="480" height="54" rx="14" fill="#064e3b"/>
-    <rect x="120" y="576" width="480" height="54" rx="14" fill="#10b981" fill-opacity="0.24" stroke="#34d399" stroke-width="2"/>
-    <text x="360" y="609" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#ecfdf5">Reply "enter" to join · "skip" or ".go" to start!</text>
+    <rect x="120" y="${(576 + wave * 3).toFixed(1)}" width="480" height="54" rx="14" fill="#10b981" fill-opacity="0.24" stroke="#34d399" stroke-width="${(2 + Math.abs(wave)).toFixed(1)}"/>
+    <text x="360" y="${(609 + wave * 3).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#ecfdf5">Reply "enter" to join · "skip" or ".go" to start!</text>
   </g>`;
 }
 
-function renderTtt3D(snap: ChatSessionVisualSnapshot): string {
+function renderTtt3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const board = snap.tttBoard || Array(9).fill(' ');
   const size = snap.tttSize || 3;
   const gridSpan = 430;
@@ -122,6 +133,7 @@ function renderTtt3D(snap: ChatSessionVisualSnapshot): string {
   const cell = Math.floor((gridSpan - gap * (size - 1)) / size);
   const startX = Math.floor((720 - (cell * size + gap * (size - 1))) / 2);
   const startY = Math.floor((680 - (cell * size + gap * (size - 1))) / 2) + 45;
+  const hoverWave = Math.sin(phase * Math.PI * 2);
 
   const items: string[] = [
     `<g transform="translate(360, ${startY + gridSpan / 2}) skewX(-3) rotate(-2) translate(-360, -${startY + gridSpan / 2})">`,
@@ -135,20 +147,21 @@ function renderTtt3D(snap: ChatSessionVisualSnapshot): string {
       const y = startY + r * (cell + gap);
       const cx = x + cell / 2;
       const cy = y + cell / 2;
+      const pieceLift = Math.sin((phase + idx * 0.11) * Math.PI * 2) * 3.5;
 
       if (val === '❌') {
         const rad = cell * 0.44;
         const arm = cell * 0.31;
         items.push(`
           <ellipse cx="${cx + 3}" cy="${cy + 12}" rx="${rad}" ry="${rad * 0.94}" fill="#050b14" opacity="0.72"/>
-          <circle cx="${cx}" cy="${cy + 4}" r="${rad}" fill="#0f172a" stroke="#334155" stroke-width="3"/>
-          <circle cx="${cx}" cy="${cy - 2}" r="${rad * 0.92}" fill="#172336" stroke="#1e293b" stroke-width="2"/>
-          <g transform="translate(${cx}, ${cy - 2})">
+          <circle cx="${cx}" cy="${(cy + 4 + pieceLift).toFixed(1)}" r="${rad}" fill="#0f172a" stroke="#10b981" stroke-width="3"/>
+          <circle cx="${cx}" cy="${(cy - 2 + pieceLift).toFixed(1)}" r="${rad * 0.92}" fill="#172336" stroke="#1e293b" stroke-width="2"/>
+          <g transform="translate(${cx}, ${(cy - 2 + pieceLift).toFixed(1)})">
             <line x1="${-arm}" y1="${-arm}" x2="${arm}" y2="${arm}" stroke="#065f46" stroke-width="${Math.max(14, cell * 0.17)}" stroke-linecap="round"/>
             <line x1="${arm}" y1="${-arm}" x2="${-arm}" y2="${arm}" stroke="#065f46" stroke-width="${Math.max(14, cell * 0.17)}" stroke-linecap="round"/>
             <line x1="${-arm}" y1="${-arm - 3}" x2="${arm}" y2="${arm - 3}" stroke="url(#xGrad)" stroke-width="${Math.max(11, cell * 0.14)}" stroke-linecap="round"/>
             <line x1="${arm}" y1="${-arm - 3}" x2="${-arm}" y2="${arm - 3}" stroke="url(#xGrad)" stroke-width="${Math.max(11, cell * 0.14)}" stroke-linecap="round"/>
-            <circle cx="0" cy="-3" r="${Math.max(6, cell * 0.08)}" fill="#a7f3d0" opacity="0.95"/>
+            <circle cx="0" cy="-3" r="${Math.max(6, cell * 0.08)}" fill="#a7f3d0" opacity="${(0.65 + Math.abs(hoverWave) * 0.35).toFixed(2)}"/>
           </g>
         `);
       } else if (val === '⭕') {
@@ -156,24 +169,25 @@ function renderTtt3D(snap: ChatSessionVisualSnapshot): string {
         const ringR = cell * 0.28;
         items.push(`
           <ellipse cx="${cx + 3}" cy="${cy + 12}" rx="${rad}" ry="${rad * 0.94}" fill="#050b14" opacity="0.72"/>
-          <circle cx="${cx}" cy="${cy + 4}" r="${rad}" fill="#0f172a" stroke="#334155" stroke-width="3"/>
-          <circle cx="${cx}" cy="${cy - 2}" r="${rad * 0.92}" fill="#172336"/>
-          <circle cx="${cx}" cy="${cy - 1}" r="${ringR}" fill="none" stroke="#0e7490" stroke-width="${Math.max(12, cell * 0.15)}"/>
-          <circle cx="${cx}" cy="${cy - 4}" r="${ringR}" fill="none" stroke="url(#oGrad)" stroke-width="${Math.max(9, cell * 0.12)}"/>
-          <polygon points="${cx},${cy - 4 - cell * 0.12} ${cx + cell * 0.12},${cy - 4} ${cx},${cy - 4 + cell * 0.12} ${cx - cell * 0.12},${cy - 4}" fill="#cffafe"/>
+          <circle cx="${cx}" cy="${(cy + 4 + pieceLift).toFixed(1)}" r="${rad}" fill="#0f172a" stroke="#06b6d4" stroke-width="3"/>
+          <circle cx="${cx}" cy="${(cy - 2 + pieceLift).toFixed(1)}" r="${rad * 0.92}" fill="#172336"/>
+          <circle cx="${cx}" cy="${(cy - 1 + pieceLift).toFixed(1)}" r="${ringR}" fill="none" stroke="#0e7490" stroke-width="${Math.max(12, cell * 0.15)}"/>
+          <circle cx="${cx}" cy="${(cy - 4 + pieceLift).toFixed(1)}" r="${ringR}" fill="none" stroke="url(#oGrad)" stroke-width="${Math.max(9, cell * 0.12)}"/>
+          <polygon points="${cx},${cy - 4 + pieceLift - cell * 0.12} ${cx + cell * 0.12},${cy - 4 + pieceLift} ${cx},${cy - 4 + pieceLift + cell * 0.12} ${cx - cell * 0.12},${cy - 4 + pieceLift}" fill="#cffafe"/>
         `);
       } else if (val !== ' ') {
         const rad = cell * 0.44;
         items.push(`
           <ellipse cx="${cx + 3}" cy="${cy + 12}" rx="${rad}" ry="${rad * 0.94}" fill="#050b14" opacity="0.72"/>
-          <circle cx="${cx}" cy="${cy}" r="${rad}" fill="#1e293b" stroke="#fbbf24" stroke-width="3"/>
-          <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(cell * 0.36)}" font-weight="900" fill="#fde68a">${esc(val)}</text>
+          <circle cx="${cx}" cy="${(cy + pieceLift).toFixed(1)}" r="${rad}" fill="#1e293b" stroke="#fbbf24" stroke-width="3"/>
+          <text x="${cx}" y="${(cy + 10 + pieceLift).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(cell * 0.36)}" font-weight="900" fill="#fde68a">${esc(val)}</text>
         `);
       } else {
+        const activeTile = Math.floor(phase * size * size) === idx;
         items.push(`
           <rect x="${x + 4}" y="${y + 10}" width="${cell}" height="${cell}" rx="12" fill="#080e1a" opacity="0.78"/>
           <rect x="${x}" y="${y + 6}" width="${cell}" height="${cell}" rx="12" fill="#273449" stroke="#475569" stroke-width="2"/>
-          <rect x="${x}" y="${y}" width="${cell}" height="${cell - 4}" rx="12" fill="#475569" stroke="#cbd5e1" stroke-opacity="0.5" stroke-width="2.5"/>
+          <rect x="${x}" y="${y}" width="${cell}" height="${cell - 4}" rx="12" fill="${activeTile ? '#546987' : '#475569'}" stroke="${activeTile ? '#38bdf8' : '#cbd5e1'}" stroke-opacity="${activeTile ? '0.95' : '0.5'}" stroke-width="2.5"/>
           <rect x="${x + 10}" y="${y + 9}" width="${cell - 20}" height="${cell - 24}" rx="8" fill="#52627a" stroke="#94a3b8" stroke-opacity="0.35" stroke-width="1.5"/>
           <text x="${cx}" y="${cy + Math.round(cell * 0.12)}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(cell * 0.36)}" font-weight="900" fill="#f8fafc">${idx + 1}</text>
         `);
@@ -184,7 +198,7 @@ function renderTtt3D(snap: ChatSessionVisualSnapshot): string {
   return items.join('\n');
 }
 
-function renderSnake3D(snap: ChatSessionVisualSnapshot): string {
+function renderSnake3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const grid = snap.snakeGrid || 10;
   const body = snap.snakeBody || [[4, 5], [3, 5], [2, 5]];
   const food = snap.snakeFood || [7, 5];
@@ -192,6 +206,7 @@ function renderSnake3D(snap: ChatSessionVisualSnapshot): string {
   const cell = Math.floor(boardPx / grid);
   const startX = Math.floor((720 - cell * grid) / 2);
   const startY = 126;
+  const pulse = Math.sin(phase * Math.PI * 2);
 
   const out: string[] = [
     `<g transform="translate(360, ${startY + boardPx / 2}) skewX(-2) rotate(-1) translate(-360, -${startY + boardPx / 2})">`,
@@ -210,33 +225,35 @@ function renderSnake3D(snap: ChatSessionVisualSnapshot): string {
     }
   }
 
-  // 3D Food Orb
+  // Pulsing 3D Food Orb
   const fx = startX + food[0] * cell + cell / 2;
-  const fy = startY + food[1] * cell + cell / 2;
-  const fr = cell * 0.37;
+  const fy = startY + food[1] * cell + cell / 2 + pulse * 3;
+  const fr = cell * (0.36 + Math.abs(pulse) * 0.06);
   out.push(`
-    <ellipse cx="${fx}" cy="${fy + 8}" rx="${fr}" ry="${fr * 0.8}" fill="#040811" opacity="0.75"/>
-    <circle cx="${fx}" cy="${fy + 2}" r="${fr}" fill="${snap.snakeSnackMode ? '#92400e' : '#7f1d1d'}"/>
-    <circle cx="${fx}" cy="${fy - 1}" r="${fr}" fill="${snap.snakeSnackMode ? '#f59e0b' : '#ef4444'}" stroke="#fde047" stroke-width="2.5"/>
-    <circle cx="${fx - fr * 0.28}" cy="${fy - fr * 0.32}" r="${fr * 0.26}" fill="#ffffff" opacity="0.75"/>
+    <circle cx="${fx}" cy="${fy.toFixed(1)}" r="${(fr * 1.45).toFixed(1)}" fill="none" stroke="${snap.snakeSnackMode ? '#fbbf24' : '#f87171'}" stroke-opacity="${(0.55 - Math.abs(pulse) * 0.35).toFixed(2)}" stroke-width="2.5"/>
+    <ellipse cx="${fx}" cy="${(fy + 8).toFixed(1)}" rx="${fr.toFixed(1)}" ry="${(fr * 0.8).toFixed(1)}" fill="#040811" opacity="0.75"/>
+    <circle cx="${fx}" cy="${(fy + 2).toFixed(1)}" r="${fr.toFixed(1)}" fill="${snap.snakeSnackMode ? '#92400e' : '#7f1d1d'}"/>
+    <circle cx="${fx}" cy="${(fy - 1).toFixed(1)}" r="${fr.toFixed(1)}" fill="${snap.snakeSnackMode ? '#f59e0b' : '#ef4444'}" stroke="#fde047" stroke-width="2.5"/>
+    <circle cx="${(fx - fr * 0.28).toFixed(1)}" cy="${(fy - fr * 0.32).toFixed(1)}" r="${(fr * 0.26).toFixed(1)}" fill="#ffffff" opacity="0.75"/>
   `);
 
-  // 3D Extruded Snake Blocks
+  // Undulating 3D Extruded Snake Blocks
   for (let i = body.length - 1; i >= 0; i--) {
     const [sx, sy] = body[i];
+    const waveY = Math.sin((phase - i * 0.16) * Math.PI * 2) * 3;
     const px = startX + sx * cell + 3;
-    const py = startY + sy * cell + 2;
+    const py = startY + sy * cell + 2 + waveY;
     const sz = cell - 6;
     const isHead = i === 0;
     out.push(`
-      <rect x="${px + 2}" y="${py + 8}" width="${sz}" height="${sz}" rx="${isHead ? 10 : 8}" fill="#03291f" opacity="0.8"/>
-      <rect x="${px}" y="${py + 4}" width="${sz}" height="${sz}" rx="${isHead ? 10 : 8}" fill="#064e3b"/>
-      <rect x="${px}" y="${py - 1}" width="${sz}" height="${sz}" rx="${isHead ? 10 : 8}" fill="${isHead ? '#34d399' : '#10b981'}" stroke="${isHead ? '#a7f3d0' : '#34d399'}" stroke-width="2"/>
+      <rect x="${px + 2}" y="${(py + 8).toFixed(1)}" width="${sz}" height="${sz}" rx="${isHead ? 10 : 8}" fill="#03291f" opacity="0.8"/>
+      <rect x="${px}" y="${(py + 4).toFixed(1)}" width="${sz}" height="${sz}" rx="${isHead ? 10 : 8}" fill="#064e3b"/>
+      <rect x="${px}" y="${(py - 1).toFixed(1)}" width="${sz}" height="${sz}" rx="${isHead ? 10 : 8}" fill="${isHead ? '#34d399' : '#10b981'}" stroke="${isHead ? '#a7f3d0' : '#34d399'}" stroke-width="2"/>
     `);
     if (isHead) {
       out.push(`
-        <circle cx="${px + sz * 0.3}" cy="${py + sz * 0.34}" r="${Math.max(3, sz * 0.12)}" fill="#fef08a"/>
-        <circle cx="${px + sz * 0.7}" cy="${py + sz * 0.34}" r="${Math.max(3, sz * 0.12)}" fill="#fef08a"/>
+        <circle cx="${px + sz * 0.3}" cy="${(py + sz * 0.34).toFixed(1)}" r="${Math.max(3, sz * 0.12)}" fill="#fef08a"/>
+        <circle cx="${px + sz * 0.7}" cy="${(py + sz * 0.34).toFixed(1)}" r="${Math.max(3, sz * 0.12)}" fill="#fef08a"/>
       `);
     }
   }
@@ -244,7 +261,7 @@ function renderSnake3D(snap: ChatSessionVisualSnapshot): string {
   return out.join('\n');
 }
 
-function render20483D(snap: ChatSessionVisualSnapshot): string {
+function render20483D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const size = snap.size2048 || 4;
   const grid = snap.grid2048 || Array(size * size).fill(0);
   const gap = 14;
@@ -277,17 +294,18 @@ function render20483D(snap: ChatSessionVisualSnapshot): string {
     for (let c = 0; c < size; c++) {
       const val = grid[r * size + c] || 0;
       const pal = palette[val] || { top: '#f43f5e', lip: '#881337', text: '#ffffff' };
+      const lift = val >= 16 ? Math.sin((phase + (r + c) * 0.12) * Math.PI * 2) * 3 : 0;
       const x = startX + c * (cell + gap);
-      const y = startY + r * (cell + gap);
+      const y = startY + r * (cell + gap) + lift;
       out.push(`
-        <rect x="${x + 3}" y="${y + 11}" width="${cell}" height="${cell}" rx="12" fill="#040811" opacity="0.72"/>
-        <rect x="${x}" y="${y + 7}" width="${cell}" height="${cell}" rx="12" fill="${pal.lip}"/>
-        <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="12" fill="${pal.top}" stroke="#ffffff" stroke-opacity="0.22" stroke-width="2"/>
+        <rect x="${x + 3}" y="${(y + 11).toFixed(1)}" width="${cell}" height="${cell}" rx="12" fill="#040811" opacity="0.72"/>
+        <rect x="${x}" y="${(y + 7).toFixed(1)}" width="${cell}" height="${cell}" rx="12" fill="${pal.lip}"/>
+        <rect x="${x}" y="${y.toFixed(1)}" width="${cell}" height="${cell}" rx="12" fill="${pal.top}" stroke="${val >= 64 ? '#fde68a' : '#ffffff'}" stroke-opacity="${val >= 64 ? '0.65' : '0.22'}" stroke-width="2"/>
       `);
       if (val > 0) {
         const fs = val >= 1024 ? Math.round(cell * 0.28) : val >= 100 ? Math.round(cell * 0.34) : Math.round(cell * 0.42);
         out.push(
-          `<text x="${x + cell / 2}" y="${y + cell / 2 + fs * 0.34}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" font-weight="900" fill="${pal.text}">${val}</text>`
+          `<text x="${x + cell / 2}" y="${(y + cell / 2 + fs * 0.34).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="${fs}" font-weight="900" fill="${pal.text}">${val}</text>`
         );
       }
     }
@@ -296,7 +314,7 @@ function render20483D(snap: ChatSessionVisualSnapshot): string {
   return out.join('\n');
 }
 
-function renderMiner3D(snap: ChatSessionVisualSnapshot): string {
+function renderMiner3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const size = snap.minerSize || 6;
   const grid = snap.minerGrid || [];
   const pos = snap.minerPos || [0, 0];
@@ -305,6 +323,7 @@ function renderMiner3D(snap: ChatSessionVisualSnapshot): string {
   const cell = Math.floor((boardPx - gap * (size - 1)) / size);
   const startX = Math.floor((720 - (cell * size + gap * (size - 1))) / 2);
   const startY = 132;
+  const pulse = Math.sin(phase * Math.PI * 2);
 
   const out: string[] = [
     `<text x="360" y="102" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#fbbf24">GOLD RUSH 3D CAVERN · TARGET: ${snap.minerTarget ?? 150} PTS · LIVES: ${snap.minerLives ?? 3}</text>`,
@@ -329,23 +348,26 @@ function renderMiner3D(snap: ChatSessionVisualSnapshot): string {
           <line x1="${px + 10}" y1="${py + 12}" x2="${px + cell - 14}" y2="${py + 12}" stroke="#94a3b8" stroke-width="3" stroke-linecap="round"/>
         `);
       } else if (c.kind === 'diamond') {
+        const spark = 1 + Math.abs(pulse) * 0.14;
         out.push(`
           <rect x="${px}" y="${py + 4}" width="${cell}" height="${cell}" rx="10" fill="#083344"/>
           <rect x="${px}" y="${py}" width="${cell}" height="${cell}" rx="10" fill="#0f172a" stroke="#22d3ee" stroke-width="2.5"/>
-          <polygon points="${cx},${cy - cell * 0.3} ${cx + cell * 0.28},${cy} ${cx},${cy + cell * 0.3} ${cx - cell * 0.28},${cy}" fill="#22d3ee" stroke="#cffafe" stroke-width="2"/>
-          <polygon points="${cx},${cy - cell * 0.18} ${cx + cell * 0.14},${cy} ${cx},${cy + cell * 0.12} ${cx - cell * 0.14},${cy}" fill="#a5f3fc" opacity="0.7"/>
+          <g transform="translate(${cx}, ${cy}) scale(${spark.toFixed(2)}) translate(${-cx}, ${-cy})">
+            <polygon points="${cx},${cy - cell * 0.3} ${cx + cell * 0.28},${cy} ${cx},${cy + cell * 0.3} ${cx - cell * 0.28},${cy}" fill="#22d3ee" stroke="#cffafe" stroke-width="2"/>
+            <polygon points="${cx},${cy - cell * 0.18} ${cx + cell * 0.14},${cy} ${cx},${cy + cell * 0.12} ${cx - cell * 0.14},${cy}" fill="#a5f3fc" opacity="0.7"/>
+          </g>
         `);
       } else if (c.kind === 'gold') {
         out.push(`
           <rect x="${px}" y="${py + 4}" width="${cell}" height="${cell}" rx="10" fill="#451a03"/>
           <rect x="${px}" y="${py}" width="${cell}" height="${cell}" rx="10" fill="#0f172a" stroke="#f59e0b" stroke-width="2.5"/>
-          <polygon points="${cx - cell * 0.22},${cy + cell * 0.18} ${cx - cell * 0.1},${cy - cell * 0.22} ${cx + cell * 0.24},${cy - cell * 0.08} ${cx + cell * 0.18},${cy + cell * 0.22}" fill="#fbbf24" stroke="#fef3c7" stroke-width="2"/>
+          <polygon points="${cx - cell * 0.22},${cy + cell * 0.18 + pulse * 2} ${cx - cell * 0.1},${cy - cell * 0.22 + pulse * 2} ${cx + cell * 0.24},${cy - cell * 0.08 + pulse * 2} ${cx + cell * 0.18},${cy + cell * 0.22 + pulse * 2}" fill="#fbbf24" stroke="#fef3c7" stroke-width="2"/>
         `);
       } else if (c.kind === 'bomb') {
         out.push(`
           <rect x="${px}" y="${py}" width="${cell}" height="${cell}" rx="10" fill="#2a0d16" stroke="#f43f5e" stroke-width="2.5"/>
           <circle cx="${cx}" cy="${cy + 3}" r="${cell * 0.25}" fill="#881337"/>
-          <circle cx="${cx}" cy="${cy - 1}" r="${cell * 0.25}" fill="#e11d48" stroke="#fda4af" stroke-width="2"/>
+          <circle cx="${cx}" cy="${cy - 1}" r="${(cell * (0.24 + Math.abs(pulse) * 0.05)).toFixed(1)}" fill="#e11d48" stroke="#fda4af" stroke-width="2"/>
         `);
       } else {
         out.push(
@@ -354,11 +376,12 @@ function renderMiner3D(snap: ChatSessionVisualSnapshot): string {
       }
 
       if (isPlayer) {
+        const pBob = pulse * 3.5;
         out.push(`
           <ellipse cx="${cx}" cy="${cy + cell * 0.32}" rx="${cell * 0.32}" ry="${cell * 0.12}" fill="#040811" opacity="0.8"/>
-          <circle cx="${cx}" cy="${cy}" r="${cell * 0.35}" fill="#0f172a" stroke="#34d399" stroke-width="3.5"/>
-          <rect x="${cx - cell * 0.16}" y="${cy - cell * 0.16}" width="${cell * 0.32}" height="${cell * 0.32}" rx="6" fill="#34d399"/>
-          <circle cx="${cx}" cy="${cy}" r="${cell * 0.08}" fill="#0f172a"/>
+          <circle cx="${cx}" cy="${(cy + pBob).toFixed(1)}" r="${(cell * (0.35 + Math.abs(pulse) * 0.05)).toFixed(1)}" fill="#0f172a" stroke="#34d399" stroke-width="3.5"/>
+          <rect x="${cx - cell * 0.16}" y="${(cy - cell * 0.16 + pBob).toFixed(1)}" width="${cell * 0.32}" height="${cell * 0.32}" rx="6" fill="#34d399"/>
+          <circle cx="${cx}" cy="${(cy + pBob).toFixed(1)}" r="${cell * 0.08}" fill="#0f172a"/>
         `);
       }
     }
@@ -367,7 +390,7 @@ function renderMiner3D(snap: ChatSessionVisualSnapshot): string {
   return out.join('\n');
 }
 
-function renderAircraft3D(snap: ChatSessionVisualSnapshot): string {
+function renderAircraft3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const lanes = snap.airLanes || 7;
   const jetLane = snap.airJetLane ?? Math.floor(lanes / 2);
   const enemies = snap.airEnemies || [];
@@ -376,6 +399,7 @@ function renderAircraft3D(snap: ChatSessionVisualSnapshot): string {
   const rowH = 78;
   const startX = Math.floor((720 - laneW * lanes) / 2);
   const startY = 142;
+  const bob = Math.sin(phase * Math.PI * 2);
 
   const out: string[] = [
     `<text x="360" y="102" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#38bdf8">SKY ACE 3D · WAVE ${snap.airWave ?? 1}/${snap.airMaxWaves ?? 6}  ·  SHIELDS: ${snap.airShields ?? 3}</text>`,
@@ -390,46 +414,53 @@ function renderAircraft3D(snap: ChatSessionVisualSnapshot): string {
     `);
   }
 
+  // Streaming laser bolts firing continuously up the active jet lane
   const jcx = startX + jetLane * laneW + laneW / 2;
-  out.push(
-    `<line x1="${jcx}" y1="${startY + 12}" x2="${jcx}" y2="${startY + rowH * (rows - 1) + 12}" stroke="#38bdf8" stroke-opacity="0.28" stroke-width="6" stroke-dasharray="10 10"/>`
-  );
+  const jy = startY + (rows - 1) * rowH + rowH / 2;
+  const totalLaserDist = jy - startY - 24;
+  for (let bolt = 0; bolt < 3; bolt++) {
+    const bProg = (phase + bolt / 3) % 1;
+    const by = jy - 28 - bProg * totalLaserDist;
+    out.push(
+      `<line x1="${jcx}" y1="${by.toFixed(1)}" x2="${jcx}" y2="${(by - 18).toFixed(1)}" stroke="#38bdf8" stroke-width="5" stroke-linecap="round" opacity="0.9"/>`
+    );
+  }
 
   for (const en of enemies) {
     if (en.row < 0 || en.row >= rows - 1 || en.lane < 0 || en.lane >= lanes) continue;
-    const cx = startX + en.lane * laneW + laneW / 2;
-    const cy = startY + en.row * rowH + rowH / 2;
+    const cx = startX + en.lane * laneW + laneW / 2 + Math.sin((phase + en.lane * 0.2) * Math.PI * 2) * 4;
+    const cy = startY + en.row * rowH + rowH / 2 + bob * 4;
     if (en.kind === 'star') {
       out.push(`
-        <circle cx="${cx}" cy="${cy + 5}" r="20" fill="#92400e"/>
-        <circle cx="${cx}" cy="${cy}" r="20" fill="#fbbf24" stroke="#fef3c7" stroke-width="3"/>
-        <text x="${cx}" y="${cy + 6}" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="900" fill="#78350f">+1</text>
+        <circle cx="${cx.toFixed(1)}" cy="${(cy + 5).toFixed(1)}" r="20" fill="#92400e"/>
+        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${(20 + Math.abs(bob) * 2.5).toFixed(1)}" fill="#fbbf24" stroke="#fef3c7" stroke-width="3"/>
+        <text x="${cx.toFixed(1)}" y="${(cy + 6).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="900" fill="#78350f">+1</text>
       `);
     } else if (en.kind === 'bomber') {
       out.push(`
-        <polygon points="${cx},${cy - 16} ${cx + 22},${cy + 20} ${cx - 22},${cy + 20}" fill="#881337"/>
-        <polygon points="${cx},${cy - 22} ${cx + 22},${cy + 14} ${cx - 22},${cy + 14}" fill="#e11d48" stroke="#fda4af" stroke-width="2.5"/>
+        <polygon points="${cx.toFixed(1)},${(cy - 16).toFixed(1)} ${(cx + 22).toFixed(1)},${(cy + 20).toFixed(1)} ${(cx - 22).toFixed(1)},${(cy + 20).toFixed(1)}" fill="#881337"/>
+        <polygon points="${cx.toFixed(1)},${(cy - 22).toFixed(1)} ${(cx + 22).toFixed(1)},${(cy + 14).toFixed(1)} ${(cx - 22).toFixed(1)},${(cy + 14).toFixed(1)}" fill="#e11d48" stroke="#fda4af" stroke-width="2.5"/>
       `);
     } else {
       out.push(`
-        <rect x="${cx - 18}" y="${cy - 9}" width="36" height="28" rx="8" fill="#9a3412"/>
-        <rect x="${cx - 18}" y="${cy - 14}" width="36" height="28" rx="8" fill="#f97316" stroke="#fed7aa" stroke-width="2"/>
+        <rect x="${(cx - 18).toFixed(1)}" y="${(cy - 9).toFixed(1)}" width="36" height="28" rx="8" fill="#9a3412"/>
+        <rect x="${(cx - 18).toFixed(1)}" y="${(cy - 14).toFixed(1)}" width="36" height="28" rx="8" fill="#f97316" stroke="#fed7aa" stroke-width="2"/>
       `);
     }
   }
 
-  const jy = startY + (rows - 1) * rowH + rowH / 2;
+  const flameLen = 30 + Math.abs(bob) * 14;
   out.push(`
-    <polygon points="${jcx},${jy + 22} ${jcx + 8},${jy + 34} ${jcx - 8},${jy + 34}" fill="#38bdf8" opacity="0.8"/>
-    <polygon points="${jcx},${jy - 22} ${jcx + 26},${jy + 26} ${jcx},${jy + 16} ${jcx - 26},${jy + 26}" fill="#0e7490"/>
-    <polygon points="${jcx},${jy - 28} ${jcx + 26},${jy + 20} ${jcx},${jy + 10} ${jcx - 26},${jy + 20}" fill="#22d3ee" stroke="#ecfeff" stroke-width="2.5"/>
-    <circle cx="${jcx}" cy="${jy - 4}" r="6" fill="#0f172a"/>
+    <polygon points="${jcx},${jy + 22} ${jcx + 9},${(jy + flameLen).toFixed(1)} ${jcx - 9},${(jy + flameLen).toFixed(1)}" fill="#fbbf24" opacity="0.9"/>
+    <polygon points="${jcx},${jy - 22 + bob * 3} ${jcx + 26},${jy + 26 + bob * 3} ${jcx},${jy + 16 + bob * 3} ${jcx - 26},${jy + 26 + bob * 3}" fill="#0e7490"/>
+    <polygon points="${jcx},${jy - 28 + bob * 3} ${jcx + 26},${jy + 20 + bob * 3} ${jcx},${jy + 10 + bob * 3} ${jcx - 26},${jy + 20 + bob * 3}" fill="#22d3ee" stroke="#ecfeff" stroke-width="2.5"/>
+    <circle cx="${jcx}" cy="${(jy - 4 + bob * 3).toFixed(1)}" r="6" fill="#0f172a"/>
   `);
 
   return out.join('\n');
 }
 
-function renderMinesweeper3D(snap: ChatSessionVisualSnapshot): string {
+function renderMinesweeper3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const size = snap.mineSize || 8;
   const cells = snap.mineCells;
   const gap = 6;
@@ -437,6 +468,9 @@ function renderMinesweeper3D(snap: ChatSessionVisualSnapshot): string {
   const cell = Math.floor((boardPx - gap * (size - 1)) / size);
   const startX = Math.floor((720 - (cell * size + gap * (size - 1))) / 2) + 14;
   const startY = 140;
+  const radarTile = Math.floor(phase * size * size);
+  const flagWave = Math.sin(phase * Math.PI * 2) * 3;
+  const minePulse = 0.25 + (Math.sin(phase * Math.PI * 2) + 1) * 0.04;
 
   const out: string[] = [
     `<text x="360" y="104" text-anchor="middle" font-family="sans-serif" font-size="17" font-weight="800" fill="#38bdf8">MINESWEEPER 3D (${size}×${size} · ${snap.mineCount ?? 10} MINES)</text>`,
@@ -453,25 +487,27 @@ function renderMinesweeper3D(snap: ChatSessionVisualSnapshot): string {
   const numColors = ['', '#38bdf8', '#34d399', '#fbbf24', '#f43f5e', '#c084fc', '#fb923c', '#f8fafc', '#94a3b8'];
   for (let r = 0; r < size; r++) {
     for (let c = 0; c < size; c++) {
-      const cellData = cells ? cells[r * size + c] : null;
+      const idx = r * size + c;
+      const cellData = cells ? cells[idx] : null;
       const x = startX + c * (cell + gap);
       const y = startY + r * (cell + gap);
       const cx = x + cell / 2;
       const cy = y + cell / 2;
 
       if (!cellData || !cellData.revealed) {
+        const isRadar = idx === radarTile && !cellData?.flagged;
         out.push(`
           <rect x="${x + 2}" y="${y + 7}" width="${cell}" height="${cell}" rx="8" fill="#040811"/>
           <rect x="${x}" y="${y + 4}" width="${cell}" height="${cell}" rx="8" fill="#1e293b"/>
-          <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="8" fill="${cellData?.flagged ? '#7c2d12' : '#2563eb'}" fill-opacity="${cellData?.flagged ? 1 : 0.45}" stroke="${cellData?.flagged ? '#fb923c' : '#94a3b8'}" stroke-width="1.8"/>
+          <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="8" fill="${cellData?.flagged ? '#7c2d12' : isRadar ? '#38bdf8' : '#2563eb'}" fill-opacity="${cellData?.flagged ? 1 : isRadar ? 0.72 : 0.45}" stroke="${cellData?.flagged ? '#fb923c' : isRadar ? '#bae6fd' : '#94a3b8'}" stroke-width="${isRadar ? 2.4 : 1.8}"/>
         `);
         if (cellData?.flagged) {
-          out.push(`<polygon points="${cx - 6},${cy - 10} ${cx + 10},${cy - 4} ${cx - 6},${cy + 3}" fill="#f43f5e"/><line x1="${cx - 6}" y1="${cy - 10}" x2="${cx - 6}" y2="${cy + 12}" stroke="#f8fafc" stroke-width="2.5"/>`);
+          out.push(`<polygon points="${cx - 6},${cy - 10} ${cx + 10 + flagWave},${cy - 4} ${cx - 6},${cy + 3}" fill="#f43f5e"/><line x1="${cx - 6}" y1="${cy - 10}" x2="${cx - 6}" y2="${cy + 12}" stroke="#f8fafc" stroke-width="2.5"/>`);
         }
       } else if (cellData.mine) {
         out.push(`
           <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="8" fill="#4c0519" stroke="#f43f5e" stroke-width="2"/>
-          <circle cx="${cx}" cy="${cy}" r="${cell * 0.28}" fill="#f43f5e"/>
+          <circle cx="${cx}" cy="${cy}" r="${(cell * minePulse).toFixed(1)}" fill="#f43f5e"/>
         `);
       } else {
         out.push(
@@ -488,7 +524,7 @@ function renderMinesweeper3D(snap: ChatSessionVisualSnapshot): string {
   return out.join('\n');
 }
 
-function renderFootball3D(snap: ChatSessionVisualSnapshot): string {
+function renderFootball3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const zones = [
     { num: 1, label: 'TOP-LEFT', x: 185, y: 245 },
     { num: 2, label: 'TOP-CTR', x: 360, y: 245 },
@@ -496,13 +532,14 @@ function renderFootball3D(snap: ChatSessionVisualSnapshot): string {
     { num: 4, label: 'BTM-LEFT', x: 230, y: 365 },
     { num: 5, label: 'BTM-RIGHT', x: 490, y: 365 },
   ];
+  const wave = Math.sin(phase * Math.PI * 2);
+  const ballBounce = Math.abs(wave) * 26;
+  const ballSpin = (phase * 360).toFixed(1);
 
   const out: string[] = [
     `<text x="360" y="106" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="900" fill="#34d399">3D PENALTY · KICK ${snap.footballRound ?? 1}/${snap.footballMaxRounds ?? 5}  ·  GOALS ${snap.footballGoals ?? 0} - SAVES ${snap.footballSaves ?? 0}</text>`,
-    // 3D Perspective Pitch
     `<polygon points="30,665 130,425 590,425 690,665" fill="#065f46" stroke="#34d399" stroke-width="3"/>`,
     `<polygon points="150,535 205,425 515,425 570,535" fill="none" stroke="#6ee7b7" stroke-opacity="0.45" stroke-width="2.5"/>`,
-    // 3D Goal Depth Box (back net + angled top/side bars)
     `<rect x="145" y="195" width="430" height="230" rx="4" fill="#09111e" fill-opacity="0.72" stroke="#64748b" stroke-width="3"/>`,
     `<line x1="115" y1="165" x2="145" y2="195" stroke="#cbd5e1" stroke-width="5"/>`,
     `<line x1="605" y1="165" x2="575" y2="195" stroke="#cbd5e1" stroke-width="5"/>`,
@@ -516,29 +553,35 @@ function renderFootball3D(snap: ChatSessionVisualSnapshot): string {
     out.push(`<line x1="118" y1="${gy}" x2="602" y2="${gy}" stroke="#94a3b8" stroke-opacity="0.25" stroke-width="1.5"/>`);
   }
 
-  for (const z of zones) {
+  const activeZone = Math.floor(phase * 5);
+  for (let zi = 0; zi < zones.length; zi++) {
+    const z = zones[zi];
     const isShot = snap.footballLastZone === z.num - 1;
     const isKeep = snap.footballKeeperZone === z.num - 1;
+    const zGlow = zi === activeZone;
     out.push(`
       <rect x="${z.x - 56}" y="${z.y - 28}" width="112" height="68" rx="14" fill="#040811" opacity="0.8"/>
-      <rect x="${z.x - 56}" y="${z.y - 34}" width="112" height="68" rx="14" fill="${isKeep ? '#b45309' : isShot ? '#059669' : '#1e293b'}" fill-opacity="0.95" stroke="${isShot ? '#6ee7b7' : '#38bdf8'}" stroke-width="2.5"/>
+      <rect x="${z.x - 56}" y="${z.y - 34}" width="112" height="68" rx="14" fill="${isKeep ? '#b45309' : isShot ? '#059669' : zGlow ? '#1e3a5f' : '#1e293b'}" fill-opacity="0.95" stroke="${isShot ? '#6ee7b7' : zGlow ? '#fde047' : '#38bdf8'}" stroke-width="${zGlow ? 3.5 : 2.5}"/>
       <text x="${z.x}" y="${z.y + 4}" text-anchor="middle" font-family="sans-serif" font-size="26" font-weight="900" fill="#ffffff">${z.num}</text>
       <text x="${z.x}" y="${z.y + 24}" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="800" fill="#cbd5e1">${z.label}</text>
     `);
   }
 
-  // 3D Shaded Football
+  // Spinning & Bouncing 3D Football
+  const by = 544 - ballBounce;
   out.push(`
-    <ellipse cx="360" cy="574" rx="34" ry="13" fill="#022c22" opacity="0.85"/>
-    <circle cx="360" cy="544" r="30" fill="#e2e8f0" stroke="#0f172a" stroke-width="3"/>
-    <circle cx="350" cy="534" r="14" fill="#ffffff" opacity="0.8"/>
-    <polygon points="360,527 374,537 369,553 351,553 346,537" fill="#0f172a"/>
+    <ellipse cx="360" cy="574" rx="${(34 - ballBounce * 0.35).toFixed(1)}" ry="13" fill="#022c22" opacity="0.85"/>
+    <g transform="translate(360, ${by.toFixed(1)}) rotate(${ballSpin}) translate(-360, ${-by.toFixed(1)})">
+      <circle cx="360" cy="${by.toFixed(1)}" r="30" fill="#e2e8f0" stroke="#0f172a" stroke-width="3"/>
+      <circle cx="350" cy="${(by - 10).toFixed(1)}" r="14" fill="#ffffff" opacity="0.8"/>
+      <polygon points="360,${(by - 17).toFixed(1)} 374,${(by - 7).toFixed(1)} 369,${(by + 9).toFixed(1)} 351,${(by + 9).toFixed(1)} 346,${(by - 7).toFixed(1)}" fill="#0f172a"/>
+    </g>
   `);
 
   return out.join('\n');
 }
 
-function drawDieSvg(x: number, y: number, sz: number, val: number): string {
+function drawDieSvg(x: number, y: number, sz: number, val: number, tiltDeg = -3): string {
   const pips: Record<number, Array<[number, number]>> = {
     1: [[0.5, 0.5]],
     2: [[0.28, 0.28], [0.72, 0.72]],
@@ -551,7 +594,7 @@ function drawDieSvg(x: number, y: number, sz: number, val: number): string {
     .map(([px, py]) => `<circle cx="${x + sz * px}" cy="${y + sz * py}" r="${sz * 0.09}" fill="${val === 1 ? '#dc2626' : '#0f172a'}"/>`)
     .join('\n');
   return `
-    <g transform="translate(${x + sz / 2}, ${y + sz / 2}) skewX(-4) rotate(-3) translate(-${x + sz / 2}, -${y + sz / 2})">
+    <g transform="translate(${x + sz / 2}, ${y + sz / 2}) skewX(-4) rotate(${tiltDeg.toFixed(1)}) translate(-${x + sz / 2}, -${y + sz / 2})">
       <rect x="${x + 12}" y="${y + 18}" width="${sz}" height="${sz}" rx="20" fill="#022c22" opacity="0.7"/>
       <rect x="${x + 8}" y="${y + 12}" width="${sz}" height="${sz}" rx="20" fill="#94a3b8"/>
       <rect x="${x}" y="${y}" width="${sz}" height="${sz}" rx="20" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2.5"/>
@@ -560,8 +603,10 @@ function drawDieSvg(x: number, y: number, sz: number, val: number): string {
   `;
 }
 
-function renderCasino3D(snap: ChatSessionVisualSnapshot): string {
+function renderCasino3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const [d1, d2] = snap.casinoLastRoll || [3, 4];
+  const wave = Math.sin(phase * Math.PI * 2);
+  const activeBet = Math.floor(phase * 4);
   const bets = [
     { k: '1 · LOW (2-6)', mult: '2x', x: 75 },
     { k: '2 · LUCKY 7', mult: '4x', x: 222 },
@@ -572,14 +617,14 @@ function renderCasino3D(snap: ChatSessionVisualSnapshot): string {
     ${render3DStageBox(60, 112, 600, 550, '#f59e0b', '#064e3b')}
     <rect x="82" y="134" width="556" height="506" rx="20" fill="#065f46" stroke="#fbbf24" stroke-opacity="0.4" stroke-width="1.5"/>
     <text x="360" y="182" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="900" fill="#fde68a">BANKROLL: ${snap.casinoChips ?? 500} CHIPS</text>
-    ${drawDieSvg(185, 228, 145, d1)}
-    ${drawDieSvg(390, 228, 145, d2)}
+    ${drawDieSvg(185, 228 + wave * 8, 145, d1, -3 + wave * 7)}
+    ${drawDieSvg(390, 228 - wave * 8, 145, d2, -3 - wave * 7)}
     <text x="360" y="438" text-anchor="middle" font-family="sans-serif" font-size="26" font-weight="900" fill="#ffffff">LAST ROLL: ${d1} + ${d2} = ${d1 + d2}</text>
     ${bets
       .map(
-        (b) => `
+        (b, bi) => `
       <rect x="${b.x}" y="492" width="132" height="92" rx="14" fill="#041e16"/>
-      <rect x="${b.x}" y="485" width="132" height="92" rx="14" fill="#0f172a" stroke="#fbbf24" stroke-width="2.5"/>
+      <rect x="${b.x}" y="485" width="132" height="92" rx="14" fill="${bi === activeBet ? '#1e293b' : '#0f172a'}" stroke="#fbbf24" stroke-width="${bi === activeBet ? 3.5 : 2.5}"/>
       <text x="${b.x + 66}" y="525" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="800" fill="#f8fafc">${b.k}</text>
       <text x="${b.x + 66}" y="556" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="900" fill="#34d399">${b.mult}</text>
     `
@@ -588,7 +633,7 @@ function renderCasino3D(snap: ChatSessionVisualSnapshot): string {
   `;
 }
 
-function renderWordle3D(snap: ChatSessionVisualSnapshot): string {
+function renderWordle3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   const len = snap.wordleLen || 5;
   const rows = snap.wordleHistoryRaw || [];
   const gap = 10;
@@ -603,24 +648,27 @@ function renderWordle3D(snap: ChatSessionVisualSnapshot): string {
   for (let r = 0; r < 6; r++) {
     const rec = rows[r];
     for (let c = 0; c < len; c++) {
+      const wave = rec ? Math.sin((phase + c * 0.14) * Math.PI * 2) * 2.5 : 0;
       const x = startX + c * (tile + gap);
-      const y = startY + r * (tile + gap);
+      const y = startY + r * (tile + gap) + wave;
       const ch = rec?.word[c] || '';
       const st = rec?.states[c];
       const top = st === 'hit' ? '#10b981' : st === 'near' ? '#d97706' : st === 'miss' ? '#334155' : '#1b293d';
       const lip = st === 'hit' ? '#047857' : st === 'near' ? '#92400e' : '#0f172a';
+      const isCurrentRow = r === rows.length;
+      const activeCol = isCurrentRow && Math.floor(phase * len) === c;
       out.push(`
-        <rect x="${x + 2}" y="${y + 8}" width="${tile}" height="${tile}" rx="10" fill="#040811" opacity="0.72"/>
-        <rect x="${x}" y="${y + 5}" width="${tile}" height="${tile}" rx="10" fill="${lip}"/>
-        <rect x="${x}" y="${y}" width="${tile}" height="${tile}" rx="10" fill="${top}" stroke="#64748b" stroke-width="2"/>
-        ${ch ? `<text x="${x + tile / 2}" y="${y + tile / 2 + 12}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(tile * 0.5)}" font-weight="900" fill="#ffffff">${esc(ch)}</text>` : ''}
+        <rect x="${x + 2}" y="${(y + 8).toFixed(1)}" width="${tile}" height="${tile}" rx="10" fill="#040811" opacity="0.72"/>
+        <rect x="${x}" y="${(y + 5).toFixed(1)}" width="${tile}" height="${tile}" rx="10" fill="${lip}"/>
+        <rect x="${x}" y="${y.toFixed(1)}" width="${tile}" height="${tile}" rx="10" fill="${top}" stroke="${activeCol ? '#34d399' : '#64748b'}" stroke-width="${activeCol ? 3 : 2}"/>
+        ${ch ? `<text x="${x + tile / 2}" y="${(y + tile / 2 + 12).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(tile * 0.5)}" font-weight="900" fill="#ffffff">${esc(ch)}</text>` : ''}
       `);
     }
   }
   return out.join('\n');
 }
 
-function renderSpellingOrCross3D(snap: ChatSessionVisualSnapshot): string {
+function renderSpellingOrCross3D(snap: ChatSessionVisualSnapshot, phase = 0): string {
   if (snap.engine === 'wordcross' && snap.crossPuzzle) {
     const puz = snap.crossPuzzle;
     const maxR = Math.max(puz.across.row + 1, puz.down.row + puz.down.word.length);
@@ -657,13 +705,14 @@ function renderSpellingOrCross3D(snap: ChatSessionVisualSnapshot): string {
     ];
     for (const [key, info] of cellsMap.entries()) {
       const [r, c] = key.split(',').map(Number);
+      const wave = Math.sin((phase + (r + c) * 0.14) * Math.PI * 2) * 2.5;
       const x = startX + c * (cell + gap);
-      const y = startY + r * (cell + gap);
+      const y = startY + r * (cell + gap) + wave;
       out.push(`
-        <rect x="${x + 2}" y="${y + 8}" width="${cell}" height="${cell}" rx="9" fill="#040811" opacity="0.72"/>
-        <rect x="${x}" y="${y + 5}" width="${cell}" height="${cell}" rx="9" fill="#0f172a"/>
-        <rect x="${x}" y="${y}" width="${cell}" height="${cell}" rx="9" fill="${info.revealed ? '#10b981' : info.color}" stroke="#e2e8f0" stroke-opacity="0.45" stroke-width="2"/>
-        ${info.revealed ? `<text x="${x + cell / 2}" y="${y + cell / 2 + 9}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(cell * 0.48)}" font-weight="900" fill="#ffffff">${esc(info.ch)}</text>` : ''}
+        <rect x="${x + 2}" y="${(y + 8).toFixed(1)}" width="${cell}" height="${cell}" rx="9" fill="#040811" opacity="0.72"/>
+        <rect x="${x}" y="${(y + 5).toFixed(1)}" width="${cell}" height="${cell}" rx="9" fill="#0f172a"/>
+        <rect x="${x}" y="${y.toFixed(1)}" width="${cell}" height="${cell}" rx="9" fill="${info.revealed ? '#10b981' : info.color}" stroke="#e2e8f0" stroke-opacity="0.45" stroke-width="2"/>
+        ${info.revealed ? `<text x="${x + cell / 2}" y="${(y + cell / 2 + 9).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(cell * 0.48)}" font-weight="900" fill="#ffffff">${esc(info.ch)}</text>` : ''}
       `);
     }
     out.push(`
@@ -674,7 +723,7 @@ function renderSpellingOrCross3D(snap: ChatSessionVisualSnapshot): string {
     return out.join('\n');
   }
 
-  // Spelling Bee 3D Keycap Cubes
+  // Spelling Bee 3D Keycap Cubes waving live
   const letters = (snap.spellingScrambled || 'WORD').replace(/\s+/g, '').split('');
   const box = Math.min(64, Math.floor(560 / Math.max(4, letters.length)) - 8);
   const gap = 10;
@@ -683,11 +732,12 @@ function renderSpellingOrCross3D(snap: ChatSessionVisualSnapshot): string {
   const cubes = letters
     .map((ch, idx) => {
       const x = sx + idx * (box + gap);
+      const yOff = Math.sin((phase + idx * 0.16) * Math.PI * 2) * 7;
       return `
-        <rect x="${x + 3}" y="282" width="${box}" height="${box}" rx="12" fill="#040811" opacity="0.75"/>
-        <rect x="${x}" y="276" width="${box}" height="${box}" rx="12" fill="#047857"/>
-        <rect x="${x}" y="270" width="${box}" height="${box}" rx="12" fill="#10b981" stroke="#a7f3d0" stroke-width="2"/>
-        <text x="${x + box / 2}" y="${270 + box / 2 + 11}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(box * 0.5)}" font-weight="900" fill="#ffffff">${esc(ch)}</text>
+        <rect x="${x + 3}" y="284" width="${box}" height="${box}" rx="12" fill="#040811" opacity="0.75"/>
+        <rect x="${x}" y="${(276 + yOff).toFixed(1)}" width="${box}" height="${box}" rx="12" fill="#047857"/>
+        <rect x="${x}" y="${(270 + yOff).toFixed(1)}" width="${box}" height="${box}" rx="12" fill="#10b981" stroke="#a7f3d0" stroke-width="2"/>
+        <text x="${x + box / 2}" y="${(270 + yOff + box / 2 + 11).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="${Math.round(box * 0.5)}" font-weight="900" fill="#ffffff">${esc(ch)}</text>
       `;
     })
     .join('\n');
@@ -703,7 +753,9 @@ function renderSpellingOrCross3D(snap: ChatSessionVisualSnapshot): string {
   `;
 }
 
-function renderCardOrStageFallback(snap: ChatSessionVisualSnapshot): string {
+function renderCardOrStageFallback(snap: ChatSessionVisualSnapshot, phase = 0): string {
+  const wave = Math.sin(phase * Math.PI * 2);
+
   if (snap.engine === 'memory' && snap.memCards) {
     const cards = snap.memCards;
     const cols = 4;
@@ -713,17 +765,19 @@ function renderCardOrStageFallback(snap: ChatSessionVisualSnapshot): string {
     const gap = 16;
     const startX = Math.floor((720 - (cols * w + (cols - 1) * gap)) / 2);
     const startY = Math.floor((640 - (rows * h + (rows - 1) * gap)) / 2) + 40;
+    const activeCard = Math.floor(phase * cards.length);
     const cardsSvg = cards
       .map((c, i) => {
         const col = i % cols;
         const row = Math.floor(i / cols);
         const x = startX + col * (w + gap);
-        const y = startY + row * (h + gap);
+        const y = startY + row * (h + gap) + Math.sin((phase + i * 0.1) * Math.PI * 2) * 2.5;
+        const highlight = !c.matched && i === activeCard;
         return `
-          <rect x="${x + 3}" y="${y + 10}" width="${w}" height="${h}" rx="14" fill="#040811" opacity="0.78"/>
-          <rect x="${x}" y="${y + 6}" width="${w}" height="${h}" rx="14" fill="${c.matched ? '#064e3b' : '#1e293b'}"/>
-          <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="14" fill="${c.matched ? '#10b981' : '#334155'}" stroke="${c.matched ? '#6ee7b7' : '#94a3b8'}" stroke-width="2"/>
-          <text x="${x + w / 2}" y="${y + h / 2 + 12}" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="900" fill="#ffffff">${c.matched ? esc(c.val) : String(i + 1)}</text>
+          <rect x="${x + 3}" y="${(y + 10).toFixed(1)}" width="${w}" height="${h}" rx="14" fill="#040811" opacity="0.78"/>
+          <rect x="${x}" y="${(y + 6).toFixed(1)}" width="${w}" height="${h}" rx="14" fill="${c.matched ? '#064e3b' : '#1e293b'}"/>
+          <rect x="${x}" y="${y.toFixed(1)}" width="${w}" height="${h}" rx="14" fill="${c.matched ? '#10b981' : highlight ? '#475569' : '#334155'}" stroke="${c.matched ? '#6ee7b7' : highlight ? '#38bdf8' : '#94a3b8'}" stroke-width="${highlight ? 3 : 2}"/>
+          <text x="${x + w / 2}" y="${(y + h / 2 + 12).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="30" font-weight="900" fill="#ffffff">${c.matched ? esc(c.val) : String(i + 1)}</text>
         `;
       })
       .join('\n');
@@ -741,33 +795,36 @@ function renderCardOrStageFallback(snap: ChatSessionVisualSnapshot): string {
     const sx = Math.floor((720 - (word.length * (box + gap) - gap)) / 2);
     const lives = snap.hangLives ?? 6;
     const wrongs = Math.max(0, 6 - lives);
+    const sway = wave * 3.5;
     const slots = word
       .split('')
       .map((ch, idx) => {
         const show = guessed.includes(ch) || snap.status === 'finished';
         const x = sx + idx * (box + gap);
+        const slotY = 378 + Math.sin((phase + idx * 0.14) * Math.PI * 2) * 3;
         return `
           <rect x="${x + 2}" y="388" width="${box}" height="${box}" rx="10" fill="#040811" opacity="0.75"/>
-          <rect x="${x}" y="384" width="${box}" height="${box}" rx="10" fill="#0f172a"/>
-          <rect x="${x}" y="378" width="${box}" height="${box}" rx="10" fill="${show ? '#10b981' : '#334155'}" stroke="#cbd5e1" stroke-opacity="0.5" stroke-width="2"/>
-          <text x="${x + box / 2}" y="${378 + box / 2 + 10}" text-anchor="middle" font-family="sans-serif" font-size="24" font-weight="900" fill="#ffffff">${show ? esc(ch) : '?'}</text>
+          <rect x="${x}" y="${(slotY + 6).toFixed(1)}" width="${box}" height="${box}" rx="10" fill="#0f172a"/>
+          <rect x="${x}" y="${slotY.toFixed(1)}" width="${box}" height="${box}" rx="10" fill="${show ? '#10b981' : '#334155'}" stroke="#cbd5e1" stroke-opacity="0.5" stroke-width="2"/>
+          <text x="${x + box / 2}" y="${(slotY + box / 2 + 10).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="24" font-weight="900" fill="#ffffff">${show ? esc(ch) : '?'}</text>
         `;
       })
       .join('\n');
 
     return `
       ${render3DStageBox(54, 100, 612, 560, '#f43f5e', '#0f172a')}
-      <!-- 3D Neon Gallows Rig -->
       <line x1="280" y1="318" x2="430" y2="318" stroke="#64748b" stroke-width="6" stroke-linecap="round"/>
       <line x1="315" y1="318" x2="315" y2="155" stroke="#94a3b8" stroke-width="6" stroke-linecap="round"/>
       <line x1="315" y1="155" x2="405" y2="155" stroke="#94a3b8" stroke-width="6" stroke-linecap="round"/>
-      <line x1="405" y1="155" x2="405" y2="184" stroke="#fbbf24" stroke-width="4"/>
-      ${wrongs >= 1 ? `<circle cx="405" cy="202" r="18" fill="#1e293b" stroke="#f43f5e" stroke-width="4"/>` : ''}
-      ${wrongs >= 2 ? `<line x1="405" y1="220" x2="405" y2="266" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
-      ${wrongs >= 3 ? `<line x1="405" y1="232" x2="380" y2="252" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
-      ${wrongs >= 4 ? `<line x1="405" y1="232" x2="430" y2="252" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
-      ${wrongs >= 5 ? `<line x1="405" y1="266" x2="385" y2="298" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
-      ${wrongs >= 6 ? `<line x1="405" y1="266" x2="425" y2="298" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
+      <g transform="translate(405, 155) rotate(${sway.toFixed(1)}) translate(-405, -155)">
+        <line x1="405" y1="155" x2="405" y2="184" stroke="#fbbf24" stroke-width="4"/>
+        ${wrongs >= 1 ? `<circle cx="405" cy="202" r="18" fill="#1e293b" stroke="#f43f5e" stroke-width="4"/>` : ''}
+        ${wrongs >= 2 ? `<line x1="405" y1="220" x2="405" y2="266" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
+        ${wrongs >= 3 ? `<line x1="405" y1="232" x2="380" y2="252" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
+        ${wrongs >= 4 ? `<line x1="405" y1="232" x2="430" y2="252" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
+        ${wrongs >= 5 ? `<line x1="405" y1="266" x2="385" y2="298" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
+        ${wrongs >= 6 ? `<line x1="405" y1="266" x2="425" y2="298" stroke="#f43f5e" stroke-width="4" stroke-linecap="round"/>` : ''}
+      </g>
       <text x="360" y="136" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="900" fill="#fb7185">HANGMAN 3D · LIVES LEFT: ${lives}</text>
       ${slots}
       <rect x="88" y="486" width="544" height="106" rx="16" fill="#09111e" stroke="#334155" stroke-width="2"/>
@@ -815,20 +872,22 @@ function renderCardOrStageFallback(snap: ChatSessionVisualSnapshot): string {
     prompt = `Next word starts with letter: ${snap.wcgLastChar || 'T'}`;
     accent = '#38bdf8';
     const nextChar = snap.wcgLastChar || 'T';
+    const cubeY = wave * 8;
     centerVisual = `
-      <rect x="292" y="425" width="136" height="136" rx="22" fill="#040811" opacity="0.8"/>
-      <rect x="288" y="418" width="136" height="136" rx="22" fill="#0369a1"/>
-      <rect x="288" y="410" width="136" height="136" rx="22" fill="#0284c7" stroke="#bae6fd" stroke-width="3"/>
-      <text x="356" y="496" text-anchor="middle" font-family="sans-serif" font-size="68" font-weight="900" fill="#ffffff">${esc(nextChar)}</text>
+      <circle cx="356" cy="478" r="${(88 + Math.abs(wave) * 18).toFixed(1)}" fill="none" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="3"/>
+      <rect x="292" y="${(425 + cubeY).toFixed(1)}" width="136" height="136" rx="22" fill="#040811" opacity="0.8"/>
+      <rect x="288" y="${(418 + cubeY).toFixed(1)}" width="136" height="136" rx="22" fill="#0369a1"/>
+      <rect x="288" y="${(410 + cubeY).toFixed(1)}" width="136" height="136" rx="22" fill="#0284c7" stroke="#bae6fd" stroke-width="3"/>
+      <text x="356" y="${(496 + cubeY).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="68" font-weight="900" fill="#ffffff">${esc(nextChar)}</text>
     `;
   } else if (snap.engine === 'guess') {
     headline = `3D NUMBER VAULT (1 - 100)`;
     prompt = `Attempts used: ${snap.guessTries ?? 0}`;
     accent = '#34d399';
     centerVisual = `
-      ${render3DStageBox(120, 420, 480, 140, '#34d399', '#0f172a')}
-      <text x="360" y="485" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="900" fill="#a7f3d0">SECRET TARGET: ?? (1 – 100)</text>
-      <text x="360" y="528" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="700" fill="#94a3b8">Reply any number to lock in your next guess</text>
+      ${render3DStageBox(120, 420 + wave * 4, 480, 140, '#34d399', '#0f172a')}
+      <text x="360" y="${(485 + wave * 4).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="900" fill="#a7f3d0">SECRET TARGET: ?? (1 – 100)</text>
+      <text x="360" y="${(528 + wave * 4).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="700" fill="#94a3b8">Reply any number to lock in your next guess</text>
     `;
   } else if (snap.engine === 'reaction') {
     headline = `3D REFLEX TEST · ROUND ${snap.reactRound ?? 1}/5`;
@@ -836,18 +895,21 @@ function renderCardOrStageFallback(snap: ChatSessionVisualSnapshot): string {
     accent = '#f59e0b';
   }
 
+  const activeCardIdx = cards.length > 0 ? Math.floor(phase * cards.length) : -1;
   const cardSvgs = cards
     .map((cd, i) => {
       const col = cards.length <= 3 ? i : i % 2;
       const row = cards.length <= 3 ? 0 : Math.floor(i / 2);
       const cw = cards.length <= 3 ? 185 : 275;
       const cx = cards.length <= 3 ? 68 + col * 200 : 74 + col * 296;
-      const cy = 415 + row * 96;
+      const cardBob = Math.sin((phase + i * 0.2) * Math.PI * 2) * 3.5;
+      const cy = 415 + row * 96 + cardBob;
+      const isActive = i === activeCardIdx;
       return `
-        <rect x="${cx + 3}" y="${cy + 9}" width="${cw}" height="74" rx="14" fill="#040811" opacity="0.78"/>
-        <rect x="${cx}" y="${cy + 5}" width="${cw}" height="74" rx="14" fill="#09111e"/>
-        <rect x="${cx}" y="${cy}" width="${cw}" height="74" rx="14" fill="#1e293b" stroke="${cd.color}" stroke-width="2.5"/>
-        <text x="${cx + cw / 2}" y="${cy + 44}" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#ffffff">${esc(cd.label)}</text>
+        <rect x="${cx + 3}" y="${(cy + 9).toFixed(1)}" width="${cw}" height="74" rx="14" fill="#040811" opacity="0.78"/>
+        <rect x="${cx}" y="${(cy + 5).toFixed(1)}" width="${cw}" height="74" rx="14" fill="#09111e"/>
+        <rect x="${cx}" y="${cy.toFixed(1)}" width="${cw}" height="74" rx="14" fill="${isActive ? '#26354d' : '#1e293b'}" stroke="${cd.color}" stroke-width="${isActive ? 3.5 : 2.5}"/>
+        <text x="${cx + cw / 2}" y="${(cy + 44).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#ffffff">${esc(cd.label)}</text>
       `;
     })
     .join('\n');
@@ -856,84 +918,98 @@ function renderCardOrStageFallback(snap: ChatSessionVisualSnapshot): string {
   const pLine2 = prompt.length > 44 ? prompt.slice(44, 88) : '';
 
   return `
-    ${render3DStageBox(64, 136, 592, 236, accent, '#0f172a')}
-    <text x="360" y="190" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="900" fill="${accent}">${esc(headline)}</text>
-    <text x="360" y="255" text-anchor="middle" font-family="sans-serif" font-size="23" font-weight="800" fill="#ffffff">${esc(pLine1)}</text>
-    ${pLine2 ? `<text x="360" y="294" text-anchor="middle" font-family="sans-serif" font-size="23" font-weight="800" fill="#ffffff">${esc(pLine2)}</text>` : ''}
+    ${render3DStageBox(64, 136 + wave * 3, 592, 236, accent, '#0f172a')}
+    <text x="360" y="${(190 + wave * 3).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="900" fill="${accent}">${esc(headline)}</text>
+    <text x="360" y="${(255 + wave * 3).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="23" font-weight="800" fill="#ffffff">${esc(pLine1)}</text>
+    ${pLine2 ? `<text x="360" y="${(294 + wave * 3).toFixed(1)}" text-anchor="middle" font-family="sans-serif" font-size="23" font-weight="800" fill="#ffffff">${esc(pLine2)}</text>` : ''}
     ${cardSvgs}
     ${centerVisual}
   `;
 }
 
+export function renderGameBoardSvgAtPhase(snap: ChatSessionVisualSnapshot, phase = 0): string {
+  let body = '';
+  let footerHint = 'Reply directly with your move · .nextgame · .restart · .stop';
+
+  if (snap.status === 'lobby') {
+    body = renderLobby(snap, phase);
+    footerHint = 'Reply "enter" to join · "skip" or ".go" to launch 3D Arena';
+  } else if (snap.engine === 'tictactoe') {
+    body = renderTtt3D(snap, phase);
+    footerHint = 'Reply a tile number (e.g. 1-9) · .nextgame · .stop';
+  } else if (snap.engine === 'snake') {
+    body = renderSnake3D(snap, phase);
+    footerHint = 'Reply up, down, left, right or up×3 · .nextgame · .stop';
+  } else if (snap.engine === '2048') {
+    body = render20483D(snap, phase);
+    footerHint = 'Reply up, down, left, right (or w/a/s/d) · .nextgame';
+  } else if (snap.engine === 'miner') {
+    body = renderMiner3D(snap, phase);
+    footerHint = 'Reply up/down/left/right, right×2, or row col · .nextgame';
+  } else if (snap.engine === 'aircraft') {
+    body = renderAircraft3D(snap, phase);
+    footerHint = 'Reply left, right, fire, or lane 1-7 · .nextgame · .stop';
+  } else if (snap.engine === 'minesweeper') {
+    body = renderMinesweeper3D(snap, phase);
+    footerHint = 'Reply "row col" to dig or "f row col" to flag · .nextgame';
+  } else if (snap.engine === 'football') {
+    body = renderFootball3D(snap, phase);
+    footerHint = 'Reply 1-5 (or left, center, right) to shoot!';
+  } else if (snap.engine === 'dicecasino') {
+    body = renderCasino3D(snap, phase);
+    footerHint = 'Reply low, 7, high, or doubles (e.g. "high 100")';
+  } else if (snap.engine === 'wordle') {
+    body = renderWordle3D(snap, phase);
+    footerHint = `Reply a ${snap.wordleLen ?? 5}-letter word · .hint · .nextgame`;
+  } else if (snap.engine === 'spelling' || snap.engine === 'wordcross') {
+    body = renderSpellingOrCross3D(snap, phase);
+    footerHint = 'Reply with the answer · .hint · .nextgame · .stop';
+  } else {
+    body = renderCardOrStageFallback(snap, phase);
+  }
+
+  return `
+  <svg xmlns="http://www.w3.org/2000/svg" width="720" height="760" viewBox="0 0 720 760">
+    <defs>
+      <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#0f172a"/>
+        <stop offset="55%" stop-color="#172235"/>
+        <stop offset="100%" stop-color="#0b1220"/>
+      </linearGradient>
+      <linearGradient id="xGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#6ee7b7"/>
+        <stop offset="100%" stop-color="#10b981"/>
+      </linearGradient>
+      <linearGradient id="oGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#a5f3fc"/>
+        <stop offset="100%" stop-color="#06b6d4"/>
+      </linearGradient>
+    </defs>
+    <rect width="720" height="760" fill="url(#bgGrad)"/>
+    ${renderGridFloor(phase)}
+    ${body}
+    ${renderHud(snap, phase)}
+    ${renderFooter(footerHint, snap)}
+  </svg>`;
+}
+
+export async function renderGameBoardLiveVideo(
+  snap: ChatSessionVisualSnapshot
+): Promise<LiveAnimatedVideoResult | null> {
+  const frameCount = 12;
+  const svgs: string[] = [];
+  for (let i = 0; i < frameCount; i++) {
+    svgs.push(renderGameBoardSvgAtPhase(snap, i / frameCount));
+  }
+  return renderSvgFramesToLiveMp4(svgs, { width: 468, fps: 10 });
+}
+
 export function renderGameBoardPng(snap: ChatSessionVisualSnapshot): Buffer | null {
   try {
-    let body = '';
-    let footerHint = 'Reply directly with your move · .nextgame · .restart · .stop';
-
-    if (snap.status === 'lobby') {
-      body = renderLobby(snap);
-      footerHint = 'Reply "enter" to join · "skip" or ".go" to launch 3D Arena';
-    } else if (snap.engine === 'tictactoe') {
-      body = renderTtt3D(snap);
-      footerHint = 'Reply a tile number (e.g. 1-9) · .nextgame · .stop';
-    } else if (snap.engine === 'snake') {
-      body = renderSnake3D(snap);
-      footerHint = 'Reply up, down, left, right or up×3 · .nextgame · .stop';
-    } else if (snap.engine === '2048') {
-      body = render20483D(snap);
-      footerHint = 'Reply up, down, left, right (or w/a/s/d) · .nextgame';
-    } else if (snap.engine === 'miner') {
-      body = renderMiner3D(snap);
-      footerHint = 'Reply up/down/left/right, right×2, or row col · .nextgame';
-    } else if (snap.engine === 'aircraft') {
-      body = renderAircraft3D(snap);
-      footerHint = 'Reply left, right, fire, or lane 1-7 · .nextgame · .stop';
-    } else if (snap.engine === 'minesweeper') {
-      body = renderMinesweeper3D(snap);
-      footerHint = 'Reply "row col" to dig or "f row col" to flag · .nextgame';
-    } else if (snap.engine === 'football') {
-      body = renderFootball3D(snap);
-      footerHint = 'Reply 1-5 (or left, center, right) to shoot!';
-    } else if (snap.engine === 'dicecasino') {
-      body = renderCasino3D(snap);
-      footerHint = 'Reply low, 7, high, or doubles (e.g. "high 100")';
-    } else if (snap.engine === 'wordle') {
-      body = renderWordle3D(snap);
-      footerHint = `Reply a ${snap.wordleLen ?? 5}-letter word · .hint · .nextgame`;
-    } else if (snap.engine === 'spelling' || snap.engine === 'wordcross') {
-      body = renderSpellingOrCross3D(snap);
-      footerHint = 'Reply with the answer · .hint · .nextgame · .stop';
-    } else {
-      body = renderCardOrStageFallback(snap);
-    }
-
-    const svg = `
-    <svg xmlns="http://www.w3.org/2000/svg" width="720" height="760" viewBox="0 0 720 760">
-      <defs>
-        <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#0f172a"/>
-          <stop offset="55%" stop-color="#172235"/>
-          <stop offset="100%" stop-color="#0b1220"/>
-        </linearGradient>
-        <linearGradient id="xGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#6ee7b7"/>
-          <stop offset="100%" stop-color="#10b981"/>
-        </linearGradient>
-        <linearGradient id="oGrad" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0%" stop-color="#a5f3fc"/>
-          <stop offset="100%" stop-color="#06b6d4"/>
-        </linearGradient>
-      </defs>
-      <rect width="720" height="760" fill="url(#bgGrad)"/>
-      ${renderGridFloor()}
-      ${body}
-      ${renderHud(snap)}
-      ${renderFooter(footerHint, snap)}
-    </svg>`;
-
+    const svg = renderGameBoardSvgAtPhase(snap, 0.25);
     const resvg = new Resvg(svg, {
       fitTo: { mode: 'width', value: 720 },
-      font: { loadSystemFonts: true },
+      font: resolveResvgFontOptions(),
     });
     return Buffer.from(resvg.render().asPng());
   } catch (err) {

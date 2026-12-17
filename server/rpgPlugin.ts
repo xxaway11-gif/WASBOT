@@ -3354,12 +3354,25 @@ export function executeRpgCommand(input: RpgExecInput): RpgResult | null {
   let body = res.body;
   if (!res.noFooter && ctx.p) body += `\n\n${hpLine(ctx.p)}`;
 
+  let visual = res.visual;
+  if (!visual && ctx.p && (ctx.p.viewMode || '3d') !== 'text' && cmd !== 'help' && cmd !== 'debug' && cmd !== 'buttonmode') {
+    const cleanLines = res.body
+      .split('\n')
+      .map((s) => s.replace(/[*`│╭╰─═┌└├┤┬┴┼]/g, '').trim())
+      .filter((s) => s.length > 0)
+      .slice(0, 7);
+    visual = buildScene(ctx.p, ctx.t, 'status', `RPG ${cmd.toUpperCase()}`, {
+      accent: '#38bdf8',
+      statusLines: cleanLines,
+    });
+  }
+
   return {
     body,
     mentions: res.mentions,
     noFooter: res.noFooter,
     buttons: res.buttons,
-    visual: res.visual,
+    visual,
   };
 }
 

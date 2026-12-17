@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import sharp from 'sharp';
+import { resolveFfmpegBinary } from './liveAnimationEncoder.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -138,9 +139,10 @@ async function convertVideoToAnimatedWebp(inputBuf: Buffer): Promise<Buffer> {
   const inFile = path.join(tmpDir, 'in.mp4');
   const outFile = path.join(tmpDir, 'out.webp');
   try {
+    const ffmpegBin = (await resolveFfmpegBinary()) || 'ffmpeg';
     fs.writeFileSync(inFile, inputBuf);
     await execFileAsync(
-      'ffmpeg',
+      ffmpegBin,
       [
         '-y',
         '-i',
@@ -179,9 +181,10 @@ async function convertImageWithFfmpegFallback(inputBuf: Buffer): Promise<Buffer>
   const inFile = path.join(tmpDir, 'in.bin');
   const outFile = path.join(tmpDir, 'out.webp');
   try {
+    const ffmpegBin = (await resolveFfmpegBinary()) || 'ffmpeg';
     fs.writeFileSync(inFile, inputBuf);
     await execFileAsync(
-      'ffmpeg',
+      ffmpegBin,
       [
         '-y',
         '-i',

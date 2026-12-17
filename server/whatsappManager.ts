@@ -38,7 +38,7 @@ import {
   setMultiplayerNotifier,
   type MultiplayerRoomPublic,
 } from './gamesEngine.ts';
-import { renderGameBoardPng } from './gameBoardRenderer.ts';
+import { renderGameBoardLiveVideo, renderGameBoardPng } from './gameBoardRenderer.ts';
 import { handleExtendedLevanterCommand } from './levanterCommands.ts';
 import {
   listCustomCommands,
@@ -51,7 +51,11 @@ import { GAMES_CATALOG } from '../shared/gamesCatalog.ts';
 import { buildOptionalDetailRequest, type PendingDetailRequest } from './webBrowserService.ts';
 import { convertToWhatsAppSticker } from './stickerConverter.ts';
 import { executeRpgCommand, extractRpgButtonCmd, sendRpgMenuButtons } from './rpgPlugin.ts';
-import { renderRpgScenePng, type RpgVisualScene } from './rpgBoardRenderer.ts';
+import {
+  renderRpgSceneLiveVideo,
+  renderRpgScenePng,
+  type RpgVisualScene,
+} from './rpgBoardRenderer.ts';
 
 export type ConnectionState =
   | 'disconnected'
@@ -499,20 +503,68 @@ export class WhatsAppBotManager {
     cleanIncomingMove = false,
     sessionChatId?: string
   ): Promise<WAMessage | undefined> {
-    // Delete previous game board(s) + player's response cleanly without "You deleted this message" tombstones
-    await this.clearChatGameMessages(activeSock, chatId, cleanIncomingMove ? quoteMsg : undefined);
-
     const snap = getChatSessionVisualSnapshot(sessionChatId || chatId, true);
-    const shouldRenderImage = Boolean(snap && !text.startsWith('🛑'));
-    const boardPng = shouldRenderImage && snap ? renderGameBoardPng(snap) : null;
-    if (shouldRenderImage && !boardPng) {
-      this.pushLog('system', '3D Board', `Renderer returned null for ${snap?.engine || 'game'} (${chatId})`);
+    const shouldRenderVisual = Boolean(snap && !text.startsWith('🛑'));
+
+    // Run message cleanup and live looping animation render concurrently for snappy response times
+    const [, liveVideo] = await Promise.all([
+      this.clearChatGameMessages(activeSock, chatId, cleanIncomingMove ? quoteMsg : undefined),
+      shouldRenderVisual && snap ? renderGameBoardLiveVideo(snap) : Promise.resolve(null),
+    ]);
+
+    if (liveVideo && liveVideo.mp4.length > 0) {
+      const shortCaption = `🎮 *${snap?.title || 'WASBOT Game'}* · LIVE`;
+      const caption = text.length <= 980 ? text : shortCaption;
+      const videoPayload = {
+        video: liveVideo.mp4,
+        gifPlayback: true,
+        mimetype: 'video/mp4',
+        jpegThumbnail: liveVideo.jpegThumbnail,
+        width: liveVideo.width,
+        height: liveVideo.height,
+        seconds: liveVideo.seconds,
+        caption,
+      };
+      let sentVid: WAMessage | undefined;
+      try {
+        sentVid = await activeSock.sendMessage(
+          chatId,
+          videoPayload,
+          quoteMsg && !cleanIncomingMove ? { quoted: quoteMsg } : undefined
+        );
+      } catch (err) {
+        this.pushLog(
+          'system',
+          'Live Game',
+          `Live video send failed: ${err instanceof Error ? err.message : 'Error'}`
+        );
+        sentVid = await activeSock.sendMessage(chatId, videoPayload).catch(() => undefined);
+      }
+      if (sentVid?.key?.id) {
+        const ts = this.extractMsgTimestamp(sentVid);
+        this.trackSentMessage(sentVid.key.id, sentVid.key, chatId, sentVid);
+        this.trackGameMessage(chatId, sentVid.key, ts);
+      }
+      if (text.length > 980 && sentVid) {
+        const sentExtra = await activeSock.sendMessage(chatId, { text }).catch(() => undefined);
+        if (sentExtra?.key?.id) {
+          const tsExtra = this.extractMsgTimestamp(sentExtra);
+          this.trackSentMessage(sentExtra.key.id, sentExtra.key, chatId, sentExtra);
+          this.trackGameMessage(chatId, sentExtra.key, tsExtra);
+        }
+      }
+      this.lastGameMsgKeyByChat.delete(chatId);
+      if (sentVid) return sentVid;
+    }
+
+    const boardPng = shouldRenderVisual && snap ? renderGameBoardPng(snap) : null;
+    if (shouldRenderVisual && !boardPng && !liveVideo) {
+      this.pushLog('system', 'Live Game', `Renderer returned null for ${snap?.engine || 'game'} (${chatId})`);
     }
 
     if (boardPng) {
       let sentImg: WAMessage | undefined;
       try {
-        // When incoming move was deleted, avoid quoting it so its text bubble doesn't linger in a quote preview
         sentImg = await activeSock.sendMessage(
           chatId,
           { image: boardPng, caption: text },
@@ -2969,45 +3021,59 @@ export class WhatsAppBotManager {
       } else {
         let sentMsg: WAMessage | undefined;
         const mentionsOpt = replyMeta.mentions?.length ? { mentions: replyMeta.mentions } : {};
-        let rpgPng: Buffer | null = null;
+        let rpgLiveVideo = null;
         if (replyMeta.rpgVisual) {
           try {
-            rpgPng = renderRpgScenePng(replyMeta.rpgVisual);
+            rpgLiveVideo = await renderRpgSceneLiveVideo(replyMeta.rpgVisual);
           } catch (renderErr) {
             this.pushLog(
               'system',
-              'RPG Visual',
-              `Render fallback to text: ${renderErr instanceof Error ? renderErr.message : 'Error'}`
+              'RPG Live',
+              `Live video fallback: ${renderErr instanceof Error ? renderErr.message : 'Error'}`
             );
           }
         }
 
-        if (rpgPng && rpgPng.length > 0 && replyMeta.rpgVisual) {
-          const shortCaption = `⚔️ *${replyMeta.rpgVisual.title}* · ${replyMeta.rpgVisual.viewMode.toUpperCase()} RPG`;
+        if (rpgLiveVideo && rpgLiveVideo.mp4.length > 0 && replyMeta.rpgVisual) {
+          const shortCaption = `⚔️ *${replyMeta.rpgVisual.title}* · ${replyMeta.rpgVisual.viewMode.toUpperCase()} LIVE RPG`;
           if (reply.length <= 980) {
-            const imgPayload = { image: rpgPng, caption: reply, ...mentionsOpt };
+            const vidPayload = {
+              video: rpgLiveVideo.mp4,
+              gifPlayback: true,
+              mimetype: 'video/mp4',
+              jpegThumbnail: rpgLiveVideo.jpegThumbnail,
+              width: rpgLiveVideo.width,
+              height: rpgLiveVideo.height,
+              seconds: rpgLiveVideo.seconds,
+              caption: reply,
+              ...mentionsOpt,
+            };
             try {
-              sentMsg = await sock.sendMessage(remoteJid, imgPayload, { quoted: msg });
+              sentMsg = await sock.sendMessage(remoteJid, vidPayload, { quoted: msg });
             } catch {
               sentMsg =
-                (await sock.sendMessage(remoteJid, imgPayload).catch(() => undefined)) || undefined;
+                (await sock.sendMessage(remoteJid, vidPayload).catch(() => undefined)) || undefined;
             }
             this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
           } else {
-            let imgMsg: WAMessage | undefined;
+            let vidMsg: WAMessage | undefined;
+            const shortVidPayload = {
+              video: rpgLiveVideo.mp4,
+              gifPlayback: true,
+              mimetype: 'video/mp4',
+              jpegThumbnail: rpgLiveVideo.jpegThumbnail,
+              width: rpgLiveVideo.width,
+              height: rpgLiveVideo.height,
+              seconds: rpgLiveVideo.seconds,
+              caption: shortCaption,
+            };
             try {
-              imgMsg = await sock.sendMessage(
-                remoteJid,
-                { image: rpgPng, caption: shortCaption },
-                { quoted: msg }
-              );
+              vidMsg = await sock.sendMessage(remoteJid, shortVidPayload, { quoted: msg });
             } catch {
-              imgMsg =
-                (await sock
-                  .sendMessage(remoteJid, { image: rpgPng, caption: shortCaption })
-                  .catch(() => undefined)) || undefined;
+              vidMsg =
+                (await sock.sendMessage(remoteJid, shortVidPayload).catch(() => undefined)) || undefined;
             }
-            this.trackSentMessage(imgMsg?.key?.id, imgMsg?.key, remoteJid, imgMsg);
+            this.trackSentMessage(vidMsg?.key?.id, vidMsg?.key, remoteJid, vidMsg);
 
             const txtPayload = { text: reply, ...mentionsOpt };
             sentMsg =
@@ -3018,17 +3084,47 @@ export class WhatsAppBotManager {
             this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
           }
         } else {
-          const sendPayload = { text: reply, ...mentionsOpt };
-          try {
-            sentMsg = await sock.sendMessage(remoteJid, sendPayload, { quoted: msg });
-          } catch {
-            sentMsg =
-              (await sock.sendMessage(remoteJid, sendPayload).catch((err) => {
-                this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
-                return undefined;
-              })) || undefined;
+          let rpgPng: Buffer | null = null;
+          if (replyMeta.rpgVisual) {
+            try {
+              rpgPng = renderRpgScenePng(replyMeta.rpgVisual);
+            } catch {
+              rpgPng = null;
+            }
           }
-          this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+          if (rpgPng && rpgPng.length > 0 && replyMeta.rpgVisual) {
+            const shortCaption = `⚔️ *${replyMeta.rpgVisual.title}* · ${replyMeta.rpgVisual.viewMode.toUpperCase()} RPG`;
+            if (reply.length <= 980) {
+              const imgPayload = { image: rpgPng, caption: reply, ...mentionsOpt };
+              sentMsg =
+                (await sock.sendMessage(remoteJid, imgPayload, { quoted: msg }).catch(() => undefined)) ||
+                (await sock.sendMessage(remoteJid, imgPayload).catch(() => undefined)) ||
+                undefined;
+              this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+            } else {
+              const imgMsg =
+                (await sock
+                  .sendMessage(remoteJid, { image: rpgPng, caption: shortCaption }, { quoted: msg })
+                  .catch(() => undefined)) || undefined;
+              this.trackSentMessage(imgMsg?.key?.id, imgMsg?.key, remoteJid, imgMsg);
+              sentMsg =
+                (await sock.sendMessage(remoteJid, { text: reply, ...mentionsOpt }).catch(() => undefined)) ||
+                undefined;
+              this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+            }
+          } else {
+            const sendPayload = { text: reply, ...mentionsOpt };
+            try {
+              sentMsg = await sock.sendMessage(remoteJid, sendPayload, { quoted: msg });
+            } catch {
+              sentMsg =
+                (await sock.sendMessage(remoteJid, sendPayload).catch((err) => {
+                  this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
+                  return undefined;
+                })) || undefined;
+            }
+            this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+          }
         }
 
         if (replyMeta.sendRpgButtons) {
