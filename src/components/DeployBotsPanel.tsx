@@ -5,9 +5,13 @@ import type {
   FleetBotPublicState,
 } from '../types/wasbot';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
+  Circle,
   Copy,
   KeyRound,
+  Loader2,
   Play,
   QrCode,
   Search,
@@ -408,8 +412,83 @@ export const DeployBotsPanel: React.FC<DeployBotsPanelProps> = ({
           </label>
 
           {deployError && (
-            <div className="p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
-              {deployError}
+            <div className="p-3.5 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-700 dark:text-red-300 flex flex-col gap-2.5">
+              <div>{deployError.replace(/^\[REMOTE_LOOKUP_SESSION\]\s*/i, '')}</div>
+              {deployError.includes('[REMOTE_LOOKUP_SESSION]') && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={deployBusy}
+                    onClick={() => {
+                      void (async () => {
+                        setDeployBusy(true);
+                        setDeployError(null);
+                        try {
+                          const created = await onDeployBot({
+                            name: name.trim() || `${template === 'levanter' ? 'Levanter' : template === 'wasbot' ? 'WASBOT' : 'Custom'} Bot ${bots.length + 1}`,
+                            template,
+                            sessionId: '',
+                            prefix: prefix.trim() || '.',
+                            botMode,
+                            companionMode,
+                            geminiAutoReply,
+                            geminiSystemPrompt: systemPrompt.trim(),
+                          });
+                          setSelectedBotId(created.id);
+                          setName('');
+                          setSessionId('');
+                          setSystemPrompt('');
+                          setDeployNotice(`Deployed "${created.name}". Generating live QR code on the right...`);
+                          await onConnectBotQR(created.id, companionMode);
+                        } catch (err) {
+                          setDeployError(err instanceof Error ? err.message : 'Unable to deploy bot');
+                        } finally {
+                          setDeployBusy(false);
+                        }
+                      })();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    Deploy & Link via QR Code
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deployBusy}
+                    onClick={() => {
+                      void (async () => {
+                        setDeployBusy(true);
+                        setDeployError(null);
+                        try {
+                          const created = await onDeployBot({
+                            name: name.trim() || `${template === 'levanter' ? 'Levanter' : template === 'wasbot' ? 'WASBOT' : 'Custom'} Bot ${bots.length + 1}`,
+                            template,
+                            sessionId: '',
+                            prefix: prefix.trim() || '.',
+                            botMode,
+                            companionMode,
+                            geminiAutoReply,
+                            geminiSystemPrompt: systemPrompt.trim(),
+                          });
+                          setSelectedBotId(created.id);
+                          setName('');
+                          setSessionId('');
+                          setSystemPrompt('');
+                          setDeployNotice(`Deployed "${created.name}". Enter your phone number on the right and click Pair Code.`);
+                        } catch (err) {
+                          setDeployError(err instanceof Error ? err.message : 'Unable to deploy bot');
+                        } finally {
+                          setDeployBusy(false);
+                        }
+                      })();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-emerald-500 text-xs font-semibold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    Deploy & Pair by Phone
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -611,7 +690,70 @@ export const DeployBotsPanel: React.FC<DeployBotsPanelProps> = ({
 
               {(actionError || activeBot.lastError) && (
                 <div className="p-3 rounded-lg border border-red-500/30 bg-red-500/10 text-xs text-red-600 dark:text-red-300">
-                  {actionError || activeBot.lastError}
+                  {(actionError || activeBot.lastError || '').replace(/^\[REMOTE_LOOKUP_SESSION\]\s*/i, '')}
+                </div>
+              )}
+
+              {activeBot.activeTasks && activeBot.activeTasks.length > 0 && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 flex flex-col gap-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      Live Working Tasks
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                      {activeBot.activeTasks.length} active
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-3">
+                    {activeBot.activeTasks.map((task) => (
+                      <div
+                        key={task.id}
+                        className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-900 dark:text-white truncate">
+                            {task.title}
+                          </span>
+                          <span
+                            className={`font-medium shrink-0 ${
+                              task.status === 'done'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : task.status === 'error'
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {task.status === 'done'
+                              ? 'Completed'
+                              : task.status === 'error'
+                              ? 'Error'
+                              : 'Working'}
+                          </span>
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          {task.steps.map((step, sIdx) => (
+                            <div key={`${task.id}-${sIdx}`} className="flex items-center justify-between gap-2 text-xs">
+                              <div className="flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-300">
+                                {step.status === 'done' ? (
+                                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                ) : step.status === 'running' ? (
+                                  <Loader2 className="w-3.5 h-3.5 text-amber-500 animate-spin shrink-0" />
+                                ) : step.status === 'error' ? (
+                                  <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                                ) : (
+                                  <Circle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                )}
+                                <span className="truncate">{step.label}</span>
+                              </div>
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 capitalize">
+                                {step.status}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

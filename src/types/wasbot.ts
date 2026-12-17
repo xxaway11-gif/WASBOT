@@ -65,6 +65,21 @@ export interface ProtectionAndSyncState {
   lastSyncAt: string | null;
 }
 
+export interface ActiveBotTaskStep {
+  label: string;
+  status: 'pending' | 'running' | 'done' | 'error';
+}
+
+export interface ActiveBotTask {
+  id: string;
+  chatId: string;
+  title: string;
+  status: 'running' | 'done' | 'error';
+  steps: ActiveBotTaskStep[];
+  startedAt: string;
+  updatedAt: string;
+}
+
 export type CompanionMode = 'android' | 'smb_android' | 'web';
 
 export interface WhatsAppPublicState {
@@ -86,6 +101,7 @@ export interface WhatsAppPublicState {
   plugins: PluginItem[];
   customCommands: CustomCommandItem[];
   logs: BotLogEntry[];
+  activeTasks?: ActiveBotTask[];
   startedAt: string;
   sessionAvailable: boolean;
   envSessionConfigured?: boolean;

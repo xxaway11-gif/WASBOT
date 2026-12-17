@@ -8,7 +8,7 @@ import type {
 } from '../types/wasbot';
 import { ALL_CAPABILITIES, CAPABILITY_CATEGORIES } from '../../shared/levanterCatalog';
 import { GAMES_CATALOG } from '../../shared/gamesCatalog';
-import { Plus, Search, Send, Terminal, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Circle, Loader2, Plus, Search, Send, Terminal, Trash2 } from 'lucide-react';
 
 interface OverviewPanelProps {
   currentUser: UserAccount;
@@ -392,10 +392,72 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({
             )}
           </div>
 
+          {(whatsapp.activeTasks?.length || 0) > 0 && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                  Live Task Progress
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                  {whatsapp.activeTasks!.length} running
+                </span>
+              </div>
+              {whatsapp.activeTasks!.map((task) => (
+                <div
+                  key={task.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-col gap-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-900 dark:text-white truncate">
+                      {task.title}
+                    </span>
+                    <span
+                      className={`font-medium shrink-0 ${
+                        task.status === 'done'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : task.status === 'error'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {task.status === 'done' ? 'Completed' : task.status === 'error' ? 'Error' : 'Working'}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {task.steps.map((step, sIdx) => (
+                      <div key={`${task.id}-${sIdx}`} className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0 text-slate-700 dark:text-slate-300">
+                          {step.status === 'done' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : step.status === 'running' ? (
+                            <Loader2 className="w-3.5 h-3.5 text-amber-500 animate-spin shrink-0" />
+                          ) : step.status === 'error' ? (
+                            <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                          ) : (
+                            <Circle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                          <span className="truncate">{step.label}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400 shrink-0 capitalize">
+                          {step.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-4 min-h-[180px] max-h-[280px] overflow-y-auto font-mono text-xs whitespace-pre-wrap text-slate-800 dark:text-slate-200">
-            {cmdBusy
-              ? 'Auto-syncing & running command...'
-              : lastReply || 'Command output will appear here. Tap any suggested command above or on the right to run immediately.'}
+            {cmdBusy ? (
+              <span className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />
+                Working on your request...
+              </span>
+            ) : (
+              lastReply || 'Command output will appear here. Tap any suggested command above or on the right to run immediately.'
+            )}
           </div>
         </div>
 

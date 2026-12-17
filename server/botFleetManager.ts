@@ -8,7 +8,7 @@ import {
   type BotInstanceConfig,
 } from './whatsappManager.ts';
 import { safeFetchText } from './webBrowserService.ts';
-import type { BotLogEntry, CompanionMode, ConnectionState } from '../src/types/wasbot.ts';
+import type { ActiveBotTask, BotLogEntry, CompanionMode, ConnectionState } from '../src/types/wasbot.ts';
 
 export type BotTemplateType = 'levanter' | 'wasbot' | 'custom';
 
@@ -54,6 +54,7 @@ export interface FleetBotPublicState {
   createdAt: string;
   updatedAt: string;
   logs: BotLogEntry[];
+  activeTasks?: ActiveBotTask[];
 }
 
 export interface DeployBotInput {
@@ -198,20 +199,105 @@ export class BotFleetManager {
     return mgr;
   }
 
-  private async resolveInputSessionString(rawInput: string): Promise<string> {
-    const trimmed = rawInput.trim();
-    if (!trimmed) return '';
+  private async tryResolveGistSession(gistId: string): Promise<string | null> {
+    if (!/^[a-f0-9]{16,40}$/i.test(gistId)) return null;
+    try {
+      const apiRes = await safeFetchText(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+        Accept: 'application/vnd.github+json',
+      });
+      if (apiRes.status >= 400 || !apiRes.body.trim()) return null;
+      const parsed = JSON.parse(apiRes.body) as {
+        files?: Record<string, { content?: string; raw_url?: string }>;
+      };
+      const files = parsed.files || {};
+      const entries = Object.entries(files);
+      if (entries.length === 0) return null;
 
-    // Support direct remote Session JSON URL (e.g., pastebin/gist raw link) safely via SSRF-checked fetch
-    if (/^https?:\/\//i.test(trimmed)) {
-      const res = await safeFetchText(trimmed, { Accept: 'application/json,text/plain,*/*' });
+      let credsContent: string | null = null;
+      const keyBundle: Record<string, Record<string, unknown>> = {};
+      for (const [fname, fileObj] of entries) {
+        let content = fileObj?.content || '';
+        if (!content && fileObj?.raw_url) {
+          const rawRes = await safeFetchText(fileObj.raw_url).catch(() => null);
+          if (rawRes && rawRes.status < 400) content = rawRes.body;
+        }
+        if (!content.trim()) continue;
+        const baseName = fname.split('/').pop() || fname;
+        if (baseName === 'creds.json') {
+          credsContent = content;
+          continue;
+        }
+        if (/^(?:app-state-sync-key|app-state-sync-version|pre-key|session|sender-key)-(.+)\.json$/i.test(baseName)) {
+          const match = baseName.match(/^(app-state-sync-key|app-state-sync-version|pre-key|session|sender-key)-(.+)\.json$/i);
+          if (match) {
+            try {
+              const typeMap: Record<string, string> = {
+                'app-state-sync-key': 'app-state-sync-key',
+                'app-state-sync-version': 'app-state-sync-version',
+                'pre-key': 'pre-key',
+                session: 'session',
+                'sender-key': 'sender-key',
+              };
+              const kType = typeMap[match[1].toLowerCase()];
+              if (kType) {
+                if (!keyBundle[kType]) keyBundle[kType] = {};
+                keyBundle[kType][match[2]] = JSON.parse(content);
+              }
+            } catch {
+              // ignore non-JSON auxiliary file
+            }
+          }
+        }
+      }
+
+      if (credsContent) {
+        const credsObj = JSON.parse(credsContent) as Record<string, unknown>;
+        return JSON.stringify({ creds: credsObj, keys: keyBundle });
+      }
+      const firstContent = entries[0]?.[1]?.content?.trim();
+      return firstContent || null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async resolveInputSessionString(rawInput: string): Promise<string> {
+    const cleaned = rawInput
+      .trim()
+      .replace(/^SESSION_ID\s*=\s*/i, '')
+      .replace(/^["']|["']$/g, '')
+      .trim();
+    if (!cleaned) return '';
+
+    // Support direct GitHub Gist URLs, Pastebin URLs, or raw Session JSON URLs safely via SSRF-checked fetch
+    if (/^https?:\/\//i.test(cleaned)) {
+      const gistMatch = cleaned.match(/gist\.github\.com\/(?:[^/]+\/)?([a-f0-9]{16,40})/i);
+      if (gistMatch?.[1]) {
+        const resolvedGist = await this.tryResolveGistSession(gistMatch[1]);
+        if (resolvedGist) return resolvedGist;
+      }
+
+      let fetchTarget = cleaned;
+      const pasteMatch = cleaned.match(/^https?:\/\/(?:www\.)?pastebin\.com\/(?!raw\/)([a-zA-Z0-9]+)/i);
+      if (pasteMatch?.[1]) {
+        fetchTarget = `https://pastebin.com/raw/${pasteMatch[1]}`;
+      }
+
+      const res = await safeFetchText(fetchTarget, { Accept: 'application/json,text/plain,*/*' });
       if (res.status >= 400 || !res.body.trim()) {
         throw new Error(`Could not fetch Session ID URL (HTTP ${res.status}).`);
       }
       return res.body.trim();
     }
 
-    return trimmed;
+    // Try public Gist lookup if user pasted GIST~<hex> or levanter_<hex> (falls through gracefully if private)
+    const tokenHexMatch = cleaned.match(/^(?:GIST[~_:-]|levanter_)([a-f0-9]{20,40})$/i);
+    if (tokenHexMatch?.[1]) {
+      const resolvedGist = await this.tryResolveGistSession(tokenHexMatch[1]);
+      if (resolvedGist) return resolvedGist;
+    }
+
+    return cleaned;
   }
 
   private toPublicState(rec: StoredFleetBotRecord): FleetBotPublicState {
@@ -242,6 +328,7 @@ export class BotFleetManager {
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
       logs: pub.logs.slice(0, 15),
+      activeTasks: pub.activeTasks || [],
     };
   }
 

@@ -29,13 +29,85 @@ export interface ExtractedFormField {
   name: string;
   type: string;
   placeholder: string;
+  defaultValue?: string;
 }
 
 export interface ExtractedForm {
   action: string;
   method: 'GET' | 'POST';
   fields: ExtractedFormField[];
+  hiddenFields: Array<{ name: string; value: string }>;
   submitLabels: string[];
+}
+
+export interface ChatBrowserSession {
+  chatId: string;
+  active: boolean;
+  currentUrl: string;
+  history: string[];
+  title: string;
+  description: string;
+  headings: string[];
+  links: Array<{ text: string; url: string }>;
+  forms: ExtractedForm[];
+  textLines: string[];
+  excerpt: string;
+  cookies: Record<string, string>;
+  updatedAt: number;
+}
+
+const chatBrowserSessions = new Map<string, ChatBrowserSession>();
+const BROWSER_SESSION_TTL_MS = 30 * 60_000;
+
+export function getBrowserSession(chatId: string): ChatBrowserSession | null {
+  const s = chatBrowserSessions.get(chatId);
+  if (!s) return null;
+  if (Date.now() - s.updatedAt > BROWSER_SESSION_TTL_MS) {
+    chatBrowserSessions.delete(chatId);
+    return null;
+  }
+  return s;
+}
+
+export function hasActiveBrowserSession(chatId: string): boolean {
+  const s = getBrowserSession(chatId);
+  return Boolean(s && s.active);
+}
+
+export function closeBrowserSession(chatId: string): boolean {
+  const existed = chatBrowserSessions.has(chatId);
+  chatBrowserSessions.delete(chatId);
+  return existed;
+}
+
+function getOrCreateBrowserSession(chatId: string, active = false): ChatBrowserSession {
+  const existing = getBrowserSession(chatId);
+  if (existing) {
+    if (active) existing.active = true;
+    existing.updatedAt = Date.now();
+    return existing;
+  }
+  const created: ChatBrowserSession = {
+    chatId,
+    active,
+    currentUrl: '',
+    history: [],
+    title: '',
+    description: '',
+    headings: [],
+    links: [],
+    forms: [],
+    textLines: [],
+    excerpt: '',
+    cookies: {},
+    updatedAt: Date.now(),
+  };
+  chatBrowserSessions.set(chatId, created);
+  if (chatBrowserSessions.size > 120) {
+    const oldest = chatBrowserSessions.keys().next().value;
+    if (oldest) chatBrowserSessions.delete(oldest);
+  }
+  return created;
 }
 
 function isPrivateIpAddress(ip: string): boolean {
@@ -202,31 +274,76 @@ async function readResponseWithCap(res: Response, capBytes = MAX_FETCH_BYTES): P
   return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf-8');
 }
 
-export async function safeFetchText(
+function captureSetCookies(headersObj: Headers, session?: ChatBrowserSession): void {
+  if (!session) return;
+  const anyHeaders = headersObj as Headers & { getSetCookie?: () => string[] };
+  const rawList: string[] =
+    typeof anyHeaders.getSetCookie === 'function'
+      ? anyHeaders.getSetCookie()
+      : headersObj.get('set-cookie')
+      ? [headersObj.get('set-cookie') as string]
+      : [];
+  for (const cookieStr of rawList) {
+    const firstPart = cookieStr.split(';')[0]?.trim();
+    if (!firstPart) continue;
+    const eqIdx = firstPart.indexOf('=');
+    if (eqIdx > 0) {
+      const name = firstPart.slice(0, eqIdx).trim();
+      const val = firstPart.slice(eqIdx + 1).trim();
+      if (name) session.cookies[name] = val;
+    }
+  }
+}
+
+function buildCookieHeader(session?: ChatBrowserSession): string | undefined {
+  if (!session) return undefined;
+  const entries = Object.entries(session.cookies);
+  if (entries.length === 0) return undefined;
+  return entries.map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+export async function safeFetchWithSession(
   rawUrl: string,
-  headers: Record<string, string> = {}
+  session?: ChatBrowserSession,
+  opts?: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: string }
 ): Promise<{ finalUrl: string; contentType: string; status: number; body: string }> {
   let currentUrl = await validateSafeExternalUrl(rawUrl);
+  let method: 'GET' | 'POST' = opts?.method || 'GET';
+  let bodyPayload = opts?.body;
+
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
+      const cookieHdr = buildCookieHeader(session);
+      const reqHeaders: Record<string, string> = {
+        'User-Agent': USER_AGENT,
+        Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9',
+        ...(cookieHdr ? { Cookie: cookieHdr } : {}),
+        ...(method === 'POST' && bodyPayload !== undefined
+          ? { 'Content-Type': 'application/x-www-form-urlencoded' }
+          : {}),
+        ...(opts?.headers || {}),
+      };
       const res = await fetch(currentUrl.toString(), {
-        method: 'GET',
+        method,
         redirect: 'manual',
         signal: controller.signal,
-        headers: {
-          'User-Agent': USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.9',
-          ...headers,
-        },
+        headers: reqHeaders,
+        ...(method === 'POST' && bodyPayload !== undefined ? { body: bodyPayload } : {}),
       });
+      captureSetCookies(res.headers, session);
+
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
         if (!loc) throw new Error(`Redirect (${res.status}) missing destination.`);
         const nextUrl = new URL(loc, currentUrl);
         currentUrl = await validateSafeExternalUrl(nextUrl.toString());
+        if (res.status === 301 || res.status === 302 || res.status === 303) {
+          method = 'GET';
+          bodyPayload = undefined;
+        }
         continue;
       }
       const body = await readResponseWithCap(res);
@@ -241,6 +358,13 @@ export async function safeFetchText(
     }
   }
   throw new Error('Too many redirects while opening page.');
+}
+
+export async function safeFetchText(
+  rawUrl: string,
+  headers: Record<string, string> = {}
+): Promise<{ finalUrl: string; contentType: string; status: number; body: string }> {
+  return safeFetchWithSession(rawUrl, undefined, { method: 'GET', headers });
 }
 
 function decodeHtmlEntities(text: string): string {
@@ -287,31 +411,42 @@ function extractFormsFromHtml(html: string, pageUrl: string): ExtractedForm[] {
     const method: 'GET' | 'POST' = methodRaw === 'POST' ? 'POST' : 'GET';
 
     const fields: ExtractedFormField[] = [];
+    const hiddenFields: Array<{ name: string; value: string }> = [];
     const submitLabels: string[] = [];
 
     const inputRe = /<(input|textarea|select|button)([^>]*)(?:>([\s\S]*?)<\/\1>|\/?>)/gi;
     let im: RegExpExecArray | null;
-    while ((im = inputRe.exec(inner)) !== null && fields.length < 14) {
+    while ((im = inputRe.exec(inner)) !== null && fields.length < 16) {
       const tag = im[1].toLowerCase() as ExtractedFormField['tag'];
       const fAttrs = im[2] || '';
       const fBody = im[3] || '';
       const fType = (getAttr(fAttrs, 'type') || (tag === 'textarea' ? 'textarea' : tag === 'select' ? 'select' : 'text')).toLowerCase();
       const fName = getAttr(fAttrs, 'name') || getAttr(fAttrs, 'id');
       const placeholder = getAttr(fAttrs, 'placeholder') || getAttr(fAttrs, 'aria-label');
+      const fVal = getAttr(fAttrs, 'value');
 
       if (tag === 'button' || fType === 'submit') {
-        const lbl = stripTags(fBody) || getAttr(fAttrs, 'value') || 'Submit';
+        const lbl = stripTags(fBody) || fVal || 'Submit';
         if (lbl && !submitLabels.includes(lbl)) submitLabels.push(lbl.slice(0, 40));
+        if (fName && fVal) hiddenFields.push({ name: fName, value: fVal });
         continue;
       }
-      if (fType === 'hidden') continue;
+      if (fType === 'hidden') {
+        if (fName) hiddenFields.push({ name: fName, value: fVal });
+        continue;
+      }
       if (fName || placeholder) {
-        fields.push({ tag, name: fName || placeholder, type: fType, placeholder });
+        let defaultValue = fVal;
+        if (!defaultValue && tag === 'select') {
+          const optMatch = fBody.match(/<option[^>]+value\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+          if (optMatch) defaultValue = decodeHtmlEntities((optMatch[1] ?? optMatch[2] ?? '').trim());
+        }
+        fields.push({ tag, name: fName || placeholder, type: fType, placeholder, defaultValue });
       }
     }
 
-    if (fields.length > 0 || submitLabels.length > 0) {
-      forms.push({ action, method, fields, submitLabels });
+    if (fields.length > 0 || submitLabels.length > 0 || hiddenFields.length > 0) {
+      forms.push({ action, method, fields, hiddenFields, submitLabels });
     }
   }
   return forms;
@@ -406,64 +541,159 @@ function extractReadablePage(html: string, pageUrl: string): {
   return { title, description, ogImage, headings, excerpt, links, forms, textLines };
 }
 
-function mapInputsToForms(forms: ExtractedForm[], inputs: string[]): string[] {
+function mapFormValues(
+  form: ExtractedForm,
+  inputs: string[],
+  rawTask: string
+): Array<{ field: ExtractedFormField; value: string }> {
+  const fillable = form.fields.filter(
+    (f) => f.tag !== 'button' && f.type !== 'submit' && f.type !== 'reset' && f.type !== 'file'
+  );
+  if (fillable.length === 0) return [];
+
+  // Parse explicit key=value pairs from task or inputs if provided
+  const namedAssignments: Array<{ key: string; val: string }> = [];
+  for (const inp of inputs) {
+    const kv = inp.match(/^([a-zA-Z0-9_.-]{2,30})\s*[:=]\s*(.+)$/);
+    if (kv) namedAssignments.push({ key: kv[1].toLowerCase(), val: kv[2].trim() });
+  }
+  const inlineKvRe = /\b(email|user(?:name)?|pass(?:word)?|name|phone|query|q|search|title|message|comment|url|code|otp)\s*[:=]\s*(?:\(([^)]+)\)|"([^"]+)"|([^\s,;]+))/gi;
+  let kvm: RegExpExecArray | null;
+  while ((kvm = inlineKvRe.exec(rawTask)) !== null) {
+    namedAssignments.push({
+      key: kvm[1].toLowerCase(),
+      val: (kvm[2] || kvm[3] || kvm[4] || '').trim(),
+    });
+  }
+
+  const usedInputs = new Set<number>();
+  const mapped: Array<{ field: ExtractedFormField; value: string }> = [];
+
+  for (const field of fillable) {
+    const fHint = `${field.name} ${field.placeholder} ${field.type}`.toLowerCase();
+    const namedHit = namedAssignments.find(
+      (a) => fHint.includes(a.key) || (a.key === 'user' && fHint.includes('email'))
+    );
+    if (namedHit) {
+      mapped.push({ field, value: namedHit.val });
+      continue;
+    }
+    // Smart email matching
+    const emailInputIdx = inputs.findIndex((inp, i) => !usedInputs.has(i) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(inp));
+    if ((field.type === 'email' || fHint.includes('email')) && emailInputIdx !== -1) {
+      usedInputs.add(emailInputIdx);
+      mapped.push({ field, value: inputs[emailInputIdx] });
+      continue;
+    }
+    const nextIdx = inputs.findIndex((_, i) => !usedInputs.has(i));
+    if (nextIdx !== -1) {
+      usedInputs.add(nextIdx);
+      mapped.push({ field, value: inputs[nextIdx] });
+    } else if (field.defaultValue) {
+      mapped.push({ field, value: field.defaultValue });
+    }
+  }
+  return mapped;
+}
+
+function mapInputsToForms(forms: ExtractedForm[], inputs: string[], rawTask = ''): string[] {
   if (forms.length === 0 || inputs.length === 0) return [];
   const notes: string[] = [];
   for (const form of forms.slice(0, 2)) {
-    const fillable = form.fields.filter((f) => f.tag !== 'button' && f.type !== 'submit' && f.type !== 'checkbox' && f.type !== 'radio');
-    if (fillable.length === 0) continue;
-    const mappings = fillable.slice(0, inputs.length).map((field, idx) => {
-      const val = inputs[idx] || '';
+    const pairs = mapFormValues(form, inputs, rawTask);
+    if (pairs.length === 0) continue;
+    const mappings = pairs.map(({ field, value }) => {
       const masked = /pass|secret|token/i.test(`${field.type} ${field.name} ${field.placeholder}`)
-        ? `${val.slice(0, 2)}${'*'.repeat(Math.max(2, Math.min(6, val.length - 2)))}`
-        : val;
+        ? `${value.slice(0, 2)}${'*'.repeat(Math.max(2, Math.min(6, value.length - 2)))}`
+        : value;
       return `${field.name} (${field.type}) <- "${masked}"`;
     });
-    notes.push(
-      `• ${form.method} ${form.action}: ${mappings.join(' · ')}${form.method === 'POST' ? ' (authenticated/POST submission requires user session confirmation)' : ''}`
-    );
+    notes.push(`• ${form.method} ${form.action}: ${mappings.join(' · ')}`);
   }
   return notes;
 }
 
-async function runSafeGetFormLookup(
+async function executeFormSubmission(
   forms: ExtractedForm[],
   inputs: string[],
-  pageHost: string
-): Promise<{ queryUrl: string; title: string; excerpt: string } | null> {
-  if (inputs.length === 0) return null;
-  const getForm = forms.find(
-    (f) =>
-      f.method === 'GET' &&
-      f.fields.some((fld) => ['search', 'text', 'email', 'url', 'tel', 'number'].includes(fld.type))
-  );
-  if (!getForm) return null;
+  rawTask: string,
+  pageHost: string,
+  session?: ChatBrowserSession
+): Promise<{
+  actionSummary: string;
+  finalUrl: string;
+  status: number;
+  title: string;
+  excerpt: string;
+  parsed?: ReturnType<typeof extractReadablePage>;
+} | null> {
+  if (forms.length === 0) return null;
+  const wantsSubmit =
+    inputs.length > 0 ||
+    /\b(submit|send|fill|enter|login|sign\s*in|sign\s*up|register|search|calculate|check|post|apply|run)\b/i.test(rawTask);
+  if (!wantsSubmit) return null;
+
+  // Pick best matching form (prefer GET search forms if query task, or form with fillable fields matching input count)
+  const sortedForms = [...forms].sort((a, b) => {
+    const aHasText = a.fields.filter((f) => f.tag !== 'button' && f.type !== 'submit').length;
+    const bHasText = b.fields.filter((f) => f.tag !== 'button' && f.type !== 'submit').length;
+    return Math.abs(aHasText - inputs.length) - Math.abs(bHasText - inputs.length);
+  });
+
+  const targetForm = sortedForms.find((f) => f.fields.some((fld) => fld.tag !== 'button' && fld.type !== 'submit'));
+  if (!targetForm) return null;
 
   try {
-    const target = new URL(getForm.action);
-    if (target.hostname.replace(/^www\./i, '') !== pageHost.replace(/^www\./i, '')) {
+    const actionUrl = new URL(targetForm.action);
+    if (actionUrl.hostname.replace(/^www\./i, '') !== pageHost.replace(/^www\./i, '')) {
       return null;
     }
-    const textFields = getForm.fields.filter((fld) =>
-      ['search', 'text', 'email', 'url', 'tel', 'number', 'select', 'textarea'].includes(fld.type)
-    );
-    textFields.slice(0, inputs.length).forEach((fld, idx) => {
-      if (fld.name && inputs[idx]) {
-        target.searchParams.set(fld.name, inputs[idx]);
-      }
-    });
-    const res = await safeFetchText(target.toString());
-    if (res.status < 400 && (res.contentType.includes('text/html') || res.contentType.includes('json') || res.contentType.includes('text/plain'))) {
-      if (res.contentType.includes('html')) {
-        const parsed = extractReadablePage(res.body, res.finalUrl);
-        return { queryUrl: res.finalUrl, title: parsed.title, excerpt: parsed.excerpt.slice(0, 900) };
-      }
-      return { queryUrl: res.finalUrl, title: 'Search Response', excerpt: res.body.slice(0, 900) };
+
+    const params = new URLSearchParams();
+    for (const h of targetForm.hiddenFields) {
+      if (h.name) params.append(h.name, h.value);
     }
+    const assigned = mapFormValues(targetForm, inputs, rawTask);
+    if (assigned.length === 0 && inputs.length === 0) return null;
+    for (const { field, value } of assigned) {
+      if (field.name) params.set(field.name, value);
+    }
+
+    let res: { finalUrl: string; contentType: string; status: number; body: string };
+    if (targetForm.method === 'POST') {
+      res = await safeFetchWithSession(actionUrl.toString(), session, {
+        method: 'POST',
+        body: params.toString(),
+      });
+    } else {
+      for (const [k, v] of params.entries()) {
+        actionUrl.searchParams.set(k, v);
+      }
+      res = await safeFetchWithSession(actionUrl.toString(), session, { method: 'GET' });
+    }
+
+    const actionSummary = `Submitted ${targetForm.method} form (${assigned.map((p) => p.field.name).join(', ') || 'form'}) -> HTTP ${res.status}`;
+    if (res.contentType.includes('html')) {
+      const parsed = extractReadablePage(res.body, res.finalUrl);
+      return {
+        actionSummary,
+        finalUrl: res.finalUrl,
+        status: res.status,
+        title: parsed.title,
+        excerpt: parsed.excerpt.slice(0, 1400),
+        parsed,
+      };
+    }
+    return {
+      actionSummary,
+      finalUrl: res.finalUrl,
+      status: res.status,
+      title: `${targetForm.method} Response (${res.status})`,
+      excerpt: res.body.slice(0, 1200),
+    };
   } catch {
     return null;
   }
-  return null;
 }
 
 async function openLinkWithGeminiFallback(url: string, focusDetails?: string): Promise<string | null> {
@@ -614,7 +844,62 @@ async function openBlockedLinkFallback(
   return null;
 }
 
-export async function browseWebPage(rawUrl: string, focusDetails?: string): Promise<string> {
+function saveParsedPageToSession(
+  session: ChatBrowserSession | undefined,
+  url: string,
+  parsed: ReturnType<typeof extractReadablePage>
+): void {
+  if (!session) return;
+  if (session.currentUrl && session.currentUrl !== url) {
+    session.history = [...session.history, session.currentUrl].slice(-12);
+  }
+  session.currentUrl = url;
+  session.title = parsed.title;
+  session.description = parsed.description;
+  session.headings = parsed.headings;
+  session.links = parsed.links;
+  session.forms = parsed.forms;
+  session.textLines = parsed.textLines;
+  session.excerpt = parsed.excerpt;
+  session.updatedAt = Date.now();
+}
+
+function findMatchingLinkOnPage(
+  links: Array<{ text: string; url: string }>,
+  instruction: string,
+  keywords: string[]
+): { text: string; url: string } | null {
+  if (links.length === 0) return null;
+  const idxMatch = instruction.match(/\b(?:click|open|visit|select|choose|tap|press|link)\s*#?(\d{1,2})\b/i);
+  if (idxMatch) {
+    const idx = Number(idxMatch[1]) - 1;
+    if (links[idx]) return links[idx];
+  }
+  const clickPhrase = instruction.match(
+    /\b(?:click|open|tap|press|go\s+to|navigate\s+to|visit|check)\s+(?:on\s+|the\s+)?["']?([a-z0-9\s-]{2,40})["']?/i
+  );
+  const needle = clickPhrase?.[1]?.trim().toLowerCase() || '';
+  let best: { text: string; url: string; score: number } | null = null;
+  for (const link of links) {
+    const hay = `${link.text} ${link.url}`.toLowerCase();
+    let score = 0;
+    if (needle && hay.includes(needle)) score += 4;
+    for (const kw of keywords) {
+      if (kw.length >= 3 && hay.includes(kw)) score += 1;
+    }
+    if (score > 0 && (!best || score > best.score)) {
+      best = { ...link, score };
+    }
+  }
+  return best ? { text: best.text, url: best.url } : null;
+}
+
+export async function browseWebPage(
+  rawUrl: string,
+  focusDetails?: string,
+  session?: ChatBrowserSession,
+  onStep?: (stepText: string) => void | Promise<void>
+): Promise<string> {
   if (isOfflineModeForced()) {
     return `🌐 *Offline Browser Mode:* Cannot reach *${rawUrl}* while offline mode is ON. Send \`.offline off\` to browse live websites, or ask me directly!\n\n${smartOfflineAnswer(
       `${rawUrl} ${focusDetails || ''}`.trim()
@@ -622,7 +907,8 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
   }
 
   try {
-    const page = await safeFetchText(rawUrl);
+    if (onStep) await onStep(`Opening ${rawUrl}`);
+    const page = await safeFetchWithSession(rawUrl, session);
     if (page.status >= 400) {
       const fallback = await openBlockedLinkFallback(page.finalUrl, focusDetails);
       if (fallback) return fallback;
@@ -664,7 +950,10 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
       return `🌐 *Direct File Link:* \`${page.finalUrl}\`\n• *Type:* \`${page.contentType}\`\n• Tip: Use \`.dl ${page.finalUrl}\` if this is audio, video, or an image.`;
     }
 
-    const parsed = extractReadablePage(page.body, page.finalUrl);
+    let currentUrl = page.finalUrl;
+    let parsed = extractReadablePage(page.body, currentUrl);
+    saveParsedPageToSession(session, currentUrl, parsed);
+
     const looksBlockedOrEmpty =
       BLOCKED_PAGE_PATTERN.test(`${parsed.title} ${parsed.description} ${parsed.excerpt.slice(0, 300)}`) ||
       (!parsed.description && parsed.excerpt.trim().length < 60 && parsed.headings.length === 0 && parsed.forms.length === 0);
@@ -674,16 +963,64 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
       if (fallback) return fallback;
     }
 
-    // If the user gave a task, inspect relevant same-origin sub-pages & safe GET forms too!
+    // Perform live multi-step actions inside the page when a task is requested!
     const subPages: Array<{ url: string; title: string; excerpt: string; forms: ExtractedForm[] }> = [];
-    let getFormLookup: { queryUrl: string; title: string; excerpt: string } | null = null;
+    const actionsPerformed: string[] = [`Opened ${currentUrl}`];
+    let formSubmission: Awaited<ReturnType<typeof executeFormSubmission>> = null;
 
     if (task) {
-      const pageOriginHost = new URL(page.finalUrl).hostname.replace(/^www\./i, '');
+      const pageOriginHost = new URL(currentUrl).hostname.replace(/^www\./i, '');
+
+      // 1) Navigate/click matching link if user asked to open/click/check a section or button
+      const wantsNavigation =
+        /\b(click|tap|press|open|go\s+to|visit|navigate|login|sign\s*in|sign\s*up|register|pricing|contact|support|about|docs)\b/i.test(
+          task.rawTask
+        );
+      if (wantsNavigation) {
+        const linkMatch = findMatchingLinkOnPage(parsed.links, task.rawTask, task.keywords);
+        if (linkMatch && linkMatch.url !== currentUrl) {
+          try {
+            if (onStep) await onStep(`Clicking "${linkMatch.text.slice(0, 28)}"`);
+            const navRes = await safeFetchWithSession(linkMatch.url, session);
+            if (navRes.status < 400 && navRes.contentType.includes('html')) {
+              const navParsed = extractReadablePage(navRes.body, navRes.finalUrl);
+              currentUrl = navRes.finalUrl;
+              parsed = navParsed;
+              saveParsedPageToSession(session, currentUrl, parsed);
+              actionsPerformed.push(`Clicked "${linkMatch.text}" -> ${currentUrl}`);
+            }
+          } catch {
+            // Keep initial page if link navigation fails
+          }
+        }
+      }
+
+      // 2) Execute form submission (GET or POST) if inputs or submit intent exist!
+      const allFormsForSubmit = [...parsed.forms];
+      if (allFormsForSubmit.length > 0 && (task.inputs.length > 0 || /\b(submit|fill|enter|login|sign\s*in|search|check|calculate)\b/i.test(task.rawTask))) {
+        if (onStep) await onStep(`Executing form action on ${new URL(currentUrl).hostname}`);
+        formSubmission = await executeFormSubmission(
+          allFormsForSubmit,
+          task.inputs,
+          task.rawTask,
+          new URL(currentUrl).hostname.replace(/^www\./i, ''),
+          session
+        );
+        if (formSubmission) {
+          actionsPerformed.push(formSubmission.actionSummary);
+          if (formSubmission.parsed) {
+            currentUrl = formSubmission.finalUrl;
+            parsed = formSubmission.parsed;
+            saveParsedPageToSession(session, currentUrl, parsed);
+          }
+        }
+      }
+
+      // 3) Inspect top 2 same-origin subpages matching task keywords for extra context
       const scoredLinks = parsed.links
         .filter((l) => {
           try {
-            return new URL(l.url).hostname.replace(/^www\./i, '') === pageOriginHost && l.url !== page.finalUrl;
+            return new URL(l.url).hostname.replace(/^www\./i, '') === pageOriginHost && l.url !== currentUrl;
           } catch {
             return false;
           }
@@ -698,10 +1035,11 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
         .slice(0, 2);
 
       if (scoredLinks.length > 0) {
+        if (onStep) await onStep(`Inspecting ${scoredLinks.length} related sub-page(s)`);
         const fetchedSubs = await Promise.all(
           scoredLinks.map(async (sub) => {
             try {
-              const subRes = await safeFetchText(sub.url);
+              const subRes = await safeFetchWithSession(sub.url, session);
               if (subRes.status < 400 && subRes.contentType.includes('html')) {
                 const subParsed = extractReadablePage(subRes.body, subRes.finalUrl);
                 return {
@@ -722,16 +1060,12 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
         }
       }
 
-      const allForms = [...parsed.forms, ...subPages.flatMap((s) => s.forms)];
-      if (task.inputs.length > 0 && allForms.length > 0) {
-        getFormLookup = await runSafeGetFormLookup(allForms, task.inputs, pageOriginHost);
-      }
-
       const allFormsCombined = [...parsed.forms, ...subPages.flatMap((s) => s.forms)];
-      const fieldMappings = mapInputsToForms(allFormsCombined, task.inputs);
+      const fieldMappings = mapInputsToForms(allFormsCombined, task.inputs, task.rawTask);
 
       if ((process.env.GEMINI_API_KEY || '').trim()) {
         try {
+          if (onStep) await onStep('Completing task from live browser data');
           const formSummary = allFormsCombined
             .slice(0, 3)
             .map(
@@ -746,56 +1080,54 @@ export async function browseWebPage(rawUrl: string, focusDetails?: string): Prom
             .join('\n---\n');
 
           const aiSummary = await askGemini(
-            `You are WASBOT Web Task Agent. The user asked to browse ${page.finalUrl} and perform a task.
+            `You are WASBOT Interactive Browser Agent. You just operated a live web browser for the user.
 User Task: "${task.rawTask}"
 Extracted Inputs: ${task.inputs.length ? task.inputs.map((i, idx) => `[#${idx + 1}] "${i}"`).join(', ') : 'none'}
-Requested Steps:
-${task.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}
+Actions Already Executed in Browser:
+${actionsPerformed.map((a, i) => `${i + 1}. ${a}`).join('\n')}
 
-Live Page (${parsed.title} - ${page.finalUrl}):
+Current Page (${parsed.title} - ${currentUrl}):
 Description: ${parsed.description}
 Headings: ${parsed.headings.join(' | ')}
 Content:
 ${parsed.excerpt.slice(0, 2200)}
-${formSummary ? `\nDetected Interactive Forms:\n${formSummary}` : ''}
-${fieldMappings.length ? `\nAuto-Mapped Inputs:\n${fieldMappings.join('\n')}` : ''}
-${subSummary ? `\nRelevant Subpages Checked:\n${subSummary}` : ''}
-${getFormLookup ? `\nLive GET Query Executed (${getFormLookup.queryUrl}):\n${getFormLookup.excerpt}` : ''}
+${formSummary ? `\nInteractive Forms on Page:\n${formSummary}` : ''}
+${fieldMappings.length ? `\nField Mappings:\n${fieldMappings.join('\n')}` : ''}
+${subSummary ? `\nSubpages Checked:\n${subSummary}` : ''}
+${formSubmission ? `\nForm Submission Result (${formSubmission.finalUrl}, HTTP ${formSubmission.status}):\n${formSubmission.excerpt}` : ''}
 
-Respond cleanly in WhatsApp format:
-1. Show which URL (+ subpages / GET query if any) was inspected and confirm the exact inputs & steps understood.
-2. Perform/answer every information, comparison, calculation, lookup, extraction, or drafting step directly using the live data and user's inputs.
-3. If the task requires submitting a POST form or logging into a private account, clearly list the exact target form fields mapped to their inputs and explain that authenticated browser POST actions must be confirmed directly on the site (never invent login success).`,
+Respond clearly for WhatsApp:
+1. Report what browser actions were actually performed and what happened on the page.
+2. Complete/answer all parts of the user's task (extraction, comparison, calculation, summary, writing, or lookup) using the live result.
+3. Show clickable next actions only if needed (e.g. reply \`click #1\` or \`use (...) to submit\`).`,
             { timeoutMs: 9500, useUrlContext: true }
           );
           if (aiSummary.model !== 'wasbot-offline-smart-brain') {
-            const topLinks = parsed.links
-              .slice(0, 3)
-              .map((l) => `• ${l.text}: ${l.url}`)
+            const numberedLinks = parsed.links
+              .slice(0, 4)
+              .map((l, idx) => `[${idx + 1}] ${l.text}: ${l.url}`)
               .join('\n');
-            return `🌐 *${parsed.title}*\n🔗 ${page.finalUrl}\n\n${aiSummary.text}${topLinks ? `\n\n*Key Links:*\n${topLinks}` : ''}`;
+            return `🌐 *${parsed.title}*\n🔗 ${currentUrl}\n\n${aiSummary.text}${numberedLinks ? `\n\n*Page Links (reply \`click <num>\` to open):*\n${numberedLinks}` : ''}`;
           }
         } catch {
           // Fall through to structured offline task execution below
         }
       }
 
-      // Deterministic Structured Web Task Executor (works 100% without Gemini key)
-      const taskSections: string[] = [`🌐 *Web Task Report — ${parsed.title}*`, `🔗 ${page.finalUrl}`];
+      // Deterministic Structured Web Task Report (works 100% without Gemini key)
+      const taskSections: string[] = [`🌐 *Browser Task Completed — ${parsed.title}*`, `🔗 ${currentUrl}`];
       taskSections.push(
-        `\n*Understood Task:*\n• *Steps:* ${task.steps.map((s, i) => `${i + 1}) ${s}`).join(' · ')}${
-          task.inputs.length > 0 ? `\n• *Inputs:* ${task.inputs.map((inp) => `(${inp})`).join(', ')}` : ''
+        `\n*Actions Executed:*\n${actionsPerformed.map((a, i) => `${i + 1}. ${a}`).join('\n')}${
+          task.inputs.length > 0 ? `\n• *Inputs Used:* ${task.inputs.map((inp) => `(${inp})`).join(', ')}` : ''
         }`
       );
 
-      if (getFormLookup) {
+      if (formSubmission) {
         taskSections.push(
-          `\n*Live Search/Query Executed:*\n🔗 ${getFormLookup.queryUrl}\n${getFormLookup.excerpt.slice(0, 700)}`
+          `\n*Live Form Response (HTTP ${formSubmission.status}):*\n🔗 ${formSubmission.finalUrl}\n${formSubmission.excerpt.slice(0, 750)}`
         );
-      }
-
-      if (fieldMappings.length > 0) {
-        taskSections.push(`\n*Matched Page Forms & Inputs:*\n${fieldMappings.join('\n')}`);
+      } else if (fieldMappings.length > 0) {
+        taskSections.push(`\n*Matched Form Inputs:*\n${fieldMappings.join('\n')}`);
       } else if (allFormsCombined.length > 0) {
         const briefForms = allFormsCombined
           .slice(0, 2)
@@ -803,7 +1135,7 @@ Respond cleanly in WhatsApp format:
             (f) =>
               `• ${f.method} ${f.action} → fields: ${f.fields.map((fld) => fld.name).join(', ') || f.submitLabels.join(', ')}`
           );
-        taskSections.push(`\n*Interactive Forms Detected:*\n${briefForms.join('\n')}`);
+        taskSections.push(`\n*Interactive Forms on Page:*\n${briefForms.join('\n')}`);
       }
 
       const relevantLines = parsed.textLines.filter((line) => {
@@ -814,35 +1146,35 @@ Respond cleanly in WhatsApp format:
       });
       if (relevantLines.length > 0) {
         taskSections.push(
-          `\n*Extracted Matches on Page:*\n${relevantLines
+          `\n*Extracted Result:*\n${relevantLines
             .slice(0, 6)
             .map((l) => `• ${l.slice(0, 220)}`)
             .join('\n')}`
         );
       } else if (parsed.description || parsed.excerpt) {
-        taskSections.push(`\n*Page Summary:*\n${parsed.description || parsed.excerpt.slice(0, 600)}`);
+        taskSections.push(`\n*Page Output:*\n${parsed.description || parsed.excerpt.slice(0, 700)}`);
       }
 
       if (subPages.length > 0) {
         taskSections.push(
           `\n*Sub-Pages Checked:*\n${subPages
-            .map((s) => `• *${s.title}* (${s.url})\n  ${s.excerpt.slice(0, 260)}`)
+            .map((s) => `• *${s.title}* (${s.url})\n  ${s.excerpt.slice(0, 240)}`)
             .join('\n')}`
         );
       }
 
       if (parsed.links.length > 0) {
         taskSections.push(
-          `\n*Relevant Links:*\n${parsed.links
-            .slice(0, 4)
-            .map((l) => `• ${l.text}: ${l.url}`)
+          `\n*Links (send \`click <number>\` to follow):*\n${parsed.links
+            .slice(0, 5)
+            .map((l, i) => `[${i + 1}] ${l.text}: ${l.url}`)
             .join('\n')}`
         );
       }
       return taskSections.join('\n');
     }
 
-    const sections: string[] = [`🌐 *${parsed.title}*`, `🔗 ${page.finalUrl}`];
+    const sections: string[] = [`🌐 *${parsed.title}*`, `🔗 ${currentUrl}`];
     if (parsed.description) {
       sections.push(`\n*Summary:* ${parsed.description}`);
     }
@@ -851,7 +1183,7 @@ Respond cleanly in WhatsApp format:
     }
     if (parsed.forms.length > 0) {
       sections.push(
-        `\n*Detected Forms:*\n${parsed.forms
+        `\n*Interactive Forms:*\n${parsed.forms
           .slice(0, 2)
           .map((f) => `• ${f.method} (${f.fields.map((fld) => fld.name).join(', ') || 'action'})`)
           .join('\n')}`
@@ -861,9 +1193,14 @@ Respond cleanly in WhatsApp format:
       sections.push(`\n*Page Content:*\n${parsed.excerpt.slice(0, 850)}${parsed.excerpt.length > 850 ? '...' : ''}`);
     }
     if (parsed.links.length > 0) {
-      sections.push(`\n*Links on Page:*\n${parsed.links.slice(0, 4).map((l) => `• ${l.text}: ${l.url}`).join('\n')}`);
+      sections.push(
+        `\n*Links (say \`click <num>\` or tell me a task):*\n${parsed.links
+          .slice(0, 5)
+          .map((l, i) => `[${i + 1}] ${l.text}: ${l.url}`)
+          .join('\n')}`
+      );
     }
-    sections.push(`\n_Tip: Reply with \`.browse ${page.finalUrl} use (input1) and (input2) to ...\` for web tasks!_`);
+    sections.push(`\n_Tell me what task to do on this page (e.g. \`click 1\`, \`use (a) and (b) to submit\`, or \`summarize pricing\`)!_`);
     return sections.join('\n');
   } catch (err) {
     const fallback = await openBlockedLinkFallback(rawUrl, focusDetails);
@@ -875,6 +1212,99 @@ Respond cleanly in WhatsApp format:
 
 export async function openAnyLink(rawUrl: string, focusDetails?: string): Promise<string> {
   return browseWebPage(rawUrl, focusDetails);
+}
+
+export function formatBrowserSessionOverview(session: ChatBrowserSession, prefix = '.'): string {
+  if (!session.currentUrl) {
+    return `🌐 *Interactive Browser Opened*\nTell me what to open or do next — for example:\n• \`example.com use (input1) and (input2) to do this\`\n• \`find cheapest smartphones in Lagos\`\n• \`check bitcoin price today\`\n\n_When you're done, send \`${prefix}browser close\`._`;
+  }
+  const linksList = session.links
+    .slice(0, 6)
+    .map((l, i) => `[${i + 1}] ${l.text}: ${l.url}`)
+    .join('\n');
+  const formList = session.forms
+    .slice(0, 2)
+    .map((f) => `• ${f.method} (${f.fields.map((fld) => fld.name).join(', ') || 'submit'})`)
+    .join('\n');
+  return `🌐 *Active Browser Page — ${session.title || session.currentUrl}*\n🔗 ${session.currentUrl}\n${
+    formList ? `\n*Forms Ready:*\n${formList}` : ''
+  }${linksList ? `\n\n*Links:*\n${linksList}` : ''}\n\n_Tell me what to do next (e.g. \`click 2\`, \`use (a) and (b) to submit\`, \`back\`, or \`${prefix}browser close\`)._`;
+}
+
+export async function handleBrowserCommandForChat(
+  chatId: string,
+  rawInput: string,
+  prefix = '.',
+  onStep?: (stepText: string) => void | Promise<void>
+): Promise<string> {
+  const trimmed = rawInput.trim();
+  const low = trimmed.toLowerCase();
+
+  if (!trimmed || /^(?:status|open|start)$/i.test(low)) {
+    const sess = getOrCreateBrowserSession(chatId, true);
+    return formatBrowserSessionOverview(sess, prefix);
+  }
+
+  if (/^(?:close|exit|stop|quit|off)(?:\s+browser)?$/i.test(low)) {
+    const closed = closeBrowserSession(chatId);
+    return closed
+      ? '🌐 *Browser Closed.* Ended your active browser session & cleared temporary cookies.'
+      : '🌐 No active browser session was open.';
+  }
+
+  const sess = getOrCreateBrowserSession(chatId, true);
+
+  if (/^(?:back|go\s+back|prev(?:ious)?)$/i.test(low)) {
+    const prevUrl = sess.history.pop();
+    if (!prevUrl) {
+      return sess.currentUrl
+        ? `🌐 Already at the first page (\`${sess.currentUrl}\`).`
+        : '🌐 No previous page in browser history yet.';
+    }
+    return browseWebPage(prevUrl, '', sess, onStep);
+  }
+
+  if (/^(?:refresh|reload)$/i.test(low) && sess.currentUrl) {
+    return browseWebPage(sess.currentUrl, '', sess, onStep);
+  }
+
+  // Check if user passed a URL or domain inside the command
+  const urlMatch = trimmed.match(
+    /(?:https?:\/\/[^\s<>"'`()]+|www\.[^\s<>"'`()]+|\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|org|net|io|ai|ng|co|uk|dev|app|info|edu|gov|tv|me|fm|xyz|gg|ly|be|to|cc)(?:\/[^\s<>"'`]*)?)/i
+  );
+  if (urlMatch?.[0]) {
+    const rawUrl = urlMatch[0].replace(/[),.;!?]+$/, '');
+    const focus = trimmed
+      .replace(rawUrl, ' ')
+      .replace(/^\s*(?:please\s+)?(?:go\s+to|open|browse|browser|visit|navigate\s+to|check)\s+(?:the\s+)?(?:link|url|site|website|page)?\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return browseWebPage(rawUrl, focus, sess, onStep);
+  }
+
+  // If a page is already open in this chat, operate directly on that open page!
+  if (sess.currentUrl) {
+    return browseWebPage(sess.currentUrl, trimmed, sess, onStep);
+  }
+
+  // Otherwise: web search + automatically open top page to perform the user's task!
+  const task = parseWebTaskInstruction(trimmed);
+  const searchQuery = task.inputs.length > 0 ? `${task.rawTask} ${task.inputs.join(' ')}` : trimmed;
+  if (onStep) await onStep(`Searching live web for "${searchQuery.slice(0, 32)}"`);
+  const searchOut = await fetchDuckDuckGoResults(searchQuery);
+
+  if (searchOut.hits.length > 0) {
+    const topHit = searchOut.hits[0];
+    if (onStep) await onStep(`Opening top page (${new URL(topHit.url).hostname}) to perform task`);
+    const openedResult = await browseWebPage(topHit.url, trimmed, sess, onStep);
+    const moreHits = searchOut.hits
+      .slice(1, 4)
+      .map((h, i) => `• ${i + 2}. ${h.title}: ${h.url}`)
+      .join('\n');
+    return `${openedResult}${moreHits ? `\n\n*Other Relevant Sources:*\n${moreHits}` : ''}`;
+  }
+
+  return browserSearch(searchQuery);
 }
 
 interface SearchHit {
@@ -1201,7 +1631,7 @@ export function buildOptionalDetailRequest(
   const c = cmd.toLowerCase().trim();
   const a = args.trim();
 
-  if ((c === 'browse' || c === 'open' || c === 'url' || c === 'web' || c === 'website') && !a) {
+  if ((c === 'open' || c === 'url' || c === 'web' || c === 'website') && !a) {
     return {
       cmd: 'browse',
       baseArgs: '',

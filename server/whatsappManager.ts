@@ -24,6 +24,7 @@ import {
   type MediaDownloadOptions,
   type PossiblyExtendedCacheStore,
 } from 'baileys';
+import type { ActiveBotTask, ActiveBotTaskStep } from '../src/types/wasbot.ts';
 import { askGemini, translateWithGemini } from './geminiService.ts';
 import {
   findClosestCommand,
@@ -257,22 +258,34 @@ export function parsePortableSessionPayload(rawSessionId: string): {
   }
 
   let candidateStr = cleaned;
+  let hadKnownLookupPrefix = false;
   const knownPrefixes = ['WASBOT2~', 'WASBOT~', 'LEVANTER~', 'ASENA~', 'BAILEYS~'];
   for (const pfx of knownPrefixes) {
     if (candidateStr.toUpperCase().startsWith(pfx)) {
       candidateStr = candidateStr.slice(pfx.length);
+      hadKnownLookupPrefix = pfx === 'LEVANTER~' || pfx === 'ASENA~';
       break;
     }
   }
   if (/^levanter[_:-]/i.test(candidateStr)) {
     candidateStr = candidateStr.replace(/^levanter[_:-]/i, '');
+    hadKnownLookupPrefix = true;
   }
 
   let decodedText = '';
   if (candidateStr.startsWith('{')) {
     decodedText = candidateStr;
   } else {
-    const buf = Buffer.from(candidateStr, 'base64');
+    // Recognize short Levanter/session-server lookup tokens (e.g. levanter_17432ca5c2d92e46f6bab9d66995aacf)
+    const looksLikeShortLookupToken =
+      (/^[a-f0-9]{16,64}$/i.test(candidateStr) ||
+        (hadKnownLookupPrefix && /^[a-zA-Z0-9_-]{6,64}$/.test(candidateStr))) &&
+      candidateStr.length <= 64;
+
+    // Normalize URL-safe base64 and missing padding
+    let b64 = candidateStr.replace(/-/g, '+').replace(/_/g, '/');
+    while (b64.length % 4 !== 0) b64 += '=';
+    const buf = Buffer.from(b64, 'base64');
     if (buf.length === 0) {
       throw new Error('Invalid Session ID encoding.');
     }
@@ -282,8 +295,26 @@ export function parsePortableSessionPayload(rawSessionId: string): {
           ? zlib.gunzipSync(buf).toString('utf-8')
           : buf.toString('utf-8');
     } catch {
+      if (looksLikeShortLookupToken) {
+        throw new Error(
+          `[REMOTE_LOOKUP_SESSION] "${cleaned.slice(0, 26)}..." is a private levanter.site lookup ID (not a portable creds.json bundle). Link this bot via QR Code or Phone Pairing Code instead, or paste a portable WASBOT2~ / base64 creds.json / public raw Gist URL.`
+        );
+      }
       throw new Error(
-        'Invalid Session ID payload. Expected WASBOT2~..., WASBOT~..., LEVANTER~..., levanter_..., or base64 creds JSON.'
+        'Invalid Session ID payload. Expected WASBOT2~..., WASBOT~..., LEVANTER~..., base64 creds.json, or a public raw session URL.'
+      );
+    }
+
+    let quickParsedOk = false;
+    try {
+      JSON.parse(decodedText);
+      quickParsedOk = true;
+    } catch {
+      quickParsedOk = false;
+    }
+    if (!quickParsedOk && looksLikeShortLookupToken) {
+      throw new Error(
+        `[REMOTE_LOOKUP_SESSION] "${cleaned.slice(0, 26)}..." is a private levanter.site lookup ID (not a portable creds.json bundle). Link this bot via QR Code or Phone Pairing Code instead, or paste a portable WASBOT2~ / base64 creds.json / public raw Gist URL.`
       );
     }
   }
@@ -351,6 +382,7 @@ export class WhatsAppBotManager {
   private afkReason: string | null = null;
   private plugins: PluginItem[] = DEFAULT_PLUGINS.map((p) => ({ ...p }));
   private logs: BotLogEntry[] = [];
+  private activeTasks: ActiveBotTask[] = [];
   private startedAt = new Date().toISOString();
   private onBroadcast: (state: WhatsAppPublicState) => void;
   private onMultiplayerUpdate?: (room: MultiplayerRoomPublic) => void;
@@ -868,6 +900,170 @@ export class WhatsAppBotManager {
     this.emitState();
   }
 
+  private formatWhatsAppTaskSign(title: string, steps: ActiveBotTaskStep[]): string {
+    const hasRunning = steps.some((s) => s.status === 'running' || s.status === 'pending');
+    const hasError = steps.some((s) => s.status === 'error');
+    const header = hasError
+      ? `⚠️ *Task Error:* ${title}`
+      : hasRunning
+      ? `⏳ *Working on:* ${title}`
+      : `✅ *Completed:* ${title}`;
+    const lines = steps.map((step) => {
+      const icon =
+        step.status === 'done'
+          ? '✅'
+          : step.status === 'running'
+          ? '⏳'
+          : step.status === 'error'
+          ? '⚠️'
+          : '▫️';
+      return `${icon} ${step.label}`;
+    });
+    return `${header}\n${lines.join('\n')}`;
+  }
+
+  private upsertActiveTask(task: ActiveBotTask): void {
+    const exists = this.activeTasks.some((t) => t.id === task.id);
+    this.activeTasks = exists
+      ? this.activeTasks.map((t) => (t.id === task.id ? task : t))
+      : [task, ...this.activeTasks].slice(0, 6);
+    this.emitState(true);
+  }
+
+  private async runTrackedTask<T>(
+    chatId: string,
+    wireJid: string,
+    rawMsg: WAMessage | undefined,
+    meta:
+      | {
+          isGameTurn?: boolean;
+          mentions?: string[];
+          sendRpgButtons?: boolean;
+          rpgVisual?: RpgVisualScene;
+          statusMsgKey?: WAMessage['key'];
+        }
+      | undefined,
+    title: string,
+    stepLabels: string[],
+    executor: (
+      advance: (stepIdx: number, customLabel?: string) => Promise<void>
+    ) => Promise<{ result: T; markMediaDone?: boolean }>
+  ): Promise<T> {
+    const taskId = `task_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const cleanLabels = stepLabels.length > 0 ? stepLabels : ['Running task'];
+    const steps: ActiveBotTaskStep[] = cleanLabels.map((label, i) => ({
+      label,
+      status: i === 0 ? 'running' : 'pending',
+    }));
+    const task: ActiveBotTask = {
+      id: taskId,
+      chatId,
+      title,
+      status: 'running',
+      steps,
+      startedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    this.upsertActiveTask({ ...task, steps: steps.map((s) => ({ ...s })) });
+
+    const isLiveWa =
+      Boolean(this.sock) &&
+      this.connectionState === 'connected' &&
+      !chatId.startsWith('console') &&
+      !chatId.startsWith('web-room-');
+    let statusMsg: WAMessage | undefined;
+    let lastWaEditAt = 0;
+
+    if (isLiveWa && this.sock) {
+      void this.sock.sendPresenceUpdate('composing', wireJid).catch(() => {});
+      try {
+        statusMsg = await this.sock.sendMessage(
+          wireJid,
+          { text: this.formatWhatsAppTaskSign(title, steps) },
+          rawMsg ? { quoted: rawMsg } : undefined
+        );
+        if (statusMsg?.key) {
+          this.trackSentMessage(statusMsg.key.id, statusMsg.key, wireJid, statusMsg);
+          if (meta) meta.statusMsgKey = statusMsg.key;
+        }
+        lastWaEditAt = Date.now();
+      } catch {
+        // Ignore if status preview could not be posted
+      }
+    }
+
+    const advance = async (stepIdx: number, customLabel?: string) => {
+      for (let i = 0; i < steps.length; i += 1) {
+        if (i < stepIdx) steps[i] = { ...steps[i], status: 'done' };
+        else if (i === stepIdx)
+          steps[i] = { label: customLabel || steps[i].label, status: 'running' };
+        else steps[i] = { ...steps[i], status: 'pending' };
+      }
+      task.updatedAt = new Date().toISOString();
+      this.upsertActiveTask({ ...task, steps: steps.map((s) => ({ ...s })) });
+
+      if (isLiveWa && this.sock && statusMsg?.key && Date.now() - lastWaEditAt >= 350) {
+        lastWaEditAt = Date.now();
+        await this.sock
+          .sendMessage(wireJid, {
+            text: this.formatWhatsAppTaskSign(title, steps),
+            edit: statusMsg.key,
+          })
+          .catch(() => {});
+      }
+    };
+
+    try {
+      const outcome = await executor(advance);
+      for (let i = 0; i < steps.length; i += 1) {
+        steps[i] = { ...steps[i], status: 'done' };
+      }
+      task.status = 'done';
+      task.updatedAt = new Date().toISOString();
+      this.upsertActiveTask({ ...task, steps: steps.map((s) => ({ ...s })) });
+
+      if (isLiveWa && this.sock && statusMsg?.key && outcome.markMediaDone) {
+        await this.sock
+          .sendMessage(wireJid, {
+            text: this.formatWhatsAppTaskSign(title, steps),
+            edit: statusMsg.key,
+          })
+          .catch(() => {});
+      }
+
+      setTimeout(() => {
+        this.activeTasks = this.activeTasks.filter((t) => t.id !== taskId);
+        this.emitState();
+      }, 15_000);
+
+      return outcome.result;
+    } catch (err) {
+      const runningIdx = steps.findIndex((s) => s.status === 'running');
+      if (runningIdx >= 0) {
+        steps[runningIdx] = { ...steps[runningIdx], status: 'error' };
+      }
+      task.status = 'error';
+      task.updatedAt = new Date().toISOString();
+      this.upsertActiveTask({ ...task, steps: steps.map((s) => ({ ...s })) });
+
+      if (isLiveWa && this.sock && statusMsg?.key) {
+        await this.sock
+          .sendMessage(wireJid, {
+            text: this.formatWhatsAppTaskSign(title, steps),
+            edit: statusMsg.key,
+          })
+          .catch(() => {});
+      }
+
+      setTimeout(() => {
+        this.activeTasks = this.activeTasks.filter((t) => t.id !== taskId);
+        this.emitState();
+      }, 15_000);
+      throw err;
+    }
+  }
+
   private emitState(immediate = false): void {
     if (immediate) {
       if (this.emitStateTimer) {
@@ -1009,6 +1205,7 @@ export class WhatsAppBotManager {
       plugins: this.plugins,
       customCommands: listCustomCommands(),
       logs: this.logs,
+      activeTasks: this.activeTasks,
       startedAt: this.startedAt,
       sessionAvailable: this.sock?.authState?.creds
         ? this.isCredsPaired(this.sock.authState.creds) || this.sessionAvailableCached
@@ -3267,6 +3464,7 @@ export class WhatsAppBotManager {
       mentions?: string[];
       sendRpgButtons?: boolean;
       rpgVisual?: RpgVisualScene;
+      statusMsgKey?: WAMessage['key'];
     } = {
       isGameTurn: false,
     };
@@ -3282,6 +3480,7 @@ export class WhatsAppBotManager {
       remoteJid
     );
     if (reply) {
+      await sock.sendPresenceUpdate('paused', remoteJid).catch(() => {});
       const hasGameAfter = hasActiveChatGame(canonicalChatId);
       const isGameTurnReply = replyMeta.isGameTurn;
 
@@ -3391,14 +3590,28 @@ export class WhatsAppBotManager {
             }
           } else {
             const sendPayload = { text: reply, ...mentionsOpt };
-            try {
-              sentMsg = await sock.sendMessage(remoteJid, sendPayload, { quoted: msg });
-            } catch {
-              sentMsg =
-                (await sock.sendMessage(remoteJid, sendPayload).catch((err) => {
-                  this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
-                  return undefined;
-                })) || undefined;
+            let editedProgress = false;
+            if (replyMeta.statusMsgKey && !replyMeta.mentions?.length) {
+              try {
+                sentMsg = await sock.sendMessage(remoteJid, {
+                  text: reply,
+                  edit: replyMeta.statusMsgKey,
+                });
+                editedProgress = Boolean(sentMsg);
+              } catch {
+                editedProgress = false;
+              }
+            }
+            if (!editedProgress) {
+              try {
+                sentMsg = await sock.sendMessage(remoteJid, sendPayload, { quoted: msg });
+              } catch {
+                sentMsg =
+                  (await sock.sendMessage(remoteJid, sendPayload).catch((err) => {
+                    this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
+                    return undefined;
+                  })) || undefined;
+              }
             }
             this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
           }
@@ -3553,7 +3766,13 @@ export class WhatsAppBotManager {
     forceAiFallback = false,
     rawMsg?: WAMessage,
     resolvedTypo = false,
-    meta?: { isGameTurn?: boolean; mentions?: string[]; sendRpgButtons?: boolean; rpgVisual?: RpgVisualScene },
+    meta?: {
+      isGameTurn?: boolean;
+      mentions?: string[];
+      sendRpgButtons?: boolean;
+      rpgVisual?: RpgVisualScene;
+      statusMsgKey?: WAMessage['key'];
+    },
     replyJidOverride?: string
   ): Promise<string | null> {
     const wireJid = replyJidOverride || chatId;
@@ -5468,36 +5687,54 @@ export class WhatsAppBotManager {
         if (!queryOrUrl) {
           return `🎵 *Music Downloader*\nSend \`${p}play <song name or link>\` (e.g. \`${p}play Burna Boy Last Last\` or \`${p}play <TikTok link>\`).`;
         }
-        const outcome = await downloadMusicFromUrlOrQuery(queryOrUrl);
-        if (outcome.kind === 'audio') {
-          const infoLine = `🎵 *${outcome.title}*${outcome.artist ? ` — ${outcome.artist}` : ''}\n🎧 Source: *${outcome.sourceName}* (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)${
-            outcome.youtubeUrl ? `\n🔗 ${outcome.youtubeUrl}` : outcome.sourceUrl ? `\n🔗 ${outcome.sourceUrl}` : ''
-          }`;
-          if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
-            try {
-              const sentAudio = await this.sock.sendMessage(
-                wireJid,
-                {
-                  audio: outcome.buffer,
-                  mimetype: outcome.mimetype,
-                  fileName: `${outcome.title.replace(/[^\w\s-]/g, '').slice(0, 40) || 'song'}.mp3`,
-                  ptt: false,
-                },
-                rawMsg ? { quoted: rawMsg } : undefined
-              );
-              this.trackSentMessage(sentAudio?.key?.id, sentAudio?.key, wireJid, sentAudio);
-              return infoLine;
-            } catch (err) {
-              return `${infoLine}\n_(Audio upload skipped: ${err instanceof Error ? err.message : 'Error'})_`;
+        return this.runTrackedTask(
+          chatId,
+          wireJid,
+          rawMsg,
+          meta,
+          `Download audio (${queryOrUrl.slice(0, 32)})`,
+          ['Searching track & mirrors', 'Downloading & converting MP3', 'Delivering audio file'],
+          async (advance) => {
+            const outcome = await downloadMusicFromUrlOrQuery(queryOrUrl);
+            if (outcome.kind === 'audio') {
+              await advance(1, `Converting "${outcome.title.slice(0, 36)}"`);
+              const infoLine = `🎵 *${outcome.title}*${outcome.artist ? ` — ${outcome.artist}` : ''}\n🎧 Source: *${outcome.sourceName}* (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)${
+                outcome.youtubeUrl ? `\n🔗 ${outcome.youtubeUrl}` : outcome.sourceUrl ? `\n🔗 ${outcome.sourceUrl}` : ''
+              }`;
+              if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+                await advance(2, 'Uploading audio to WhatsApp');
+                try {
+                  const sentAudio = await this.sock.sendMessage(
+                    wireJid,
+                    {
+                      audio: outcome.buffer,
+                      mimetype: outcome.mimetype,
+                      fileName: `${outcome.title.replace(/[^\w\s-]/g, '').slice(0, 40) || 'song'}.mp3`,
+                      ptt: false,
+                    },
+                    rawMsg ? { quoted: rawMsg } : undefined
+                  );
+                  this.trackSentMessage(sentAudio?.key?.id, sentAudio?.key, wireJid, sentAudio);
+                  return { result: infoLine };
+                } catch (err) {
+                  return {
+                    result: `${infoLine}\n_(Audio upload skipped: ${err instanceof Error ? err.message : 'Error'})_`,
+                  };
+                }
+              }
+              return {
+                result: `${infoLine}\n✅ Audio ready (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB ${outcome.mimetype}).`,
+              };
             }
+            if (outcome.kind === 'links') {
+              const linkList = outcome.links.map((l) => `• *${l.label}:* ${l.url}`).join('\n');
+              return {
+                result: `🎵 *${outcome.title}*\n${outcome.summary}${linkList ? `\n\n${linkList}` : ''}`,
+              };
+            }
+            return { result: `🎵 *${outcome.title}* ready.` };
           }
-          return `${infoLine}\n✅ Audio ready (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB ${outcome.mimetype}).`;
-        }
-        if (outcome.kind === 'links') {
-          const linkList = outcome.links.map((l) => `• *${l.label}:* ${l.url}`).join('\n');
-          return `🎵 *${outcome.title}*\n${outcome.summary}${linkList ? `\n\n${linkList}` : ''}`;
-        }
-        return `🎵 *${outcome.title}* ready.`;
+        );
       }
     }
 
@@ -5522,59 +5759,83 @@ export class WhatsAppBotManager {
       if (!targetArg) {
         return `🎬 *Video & Media Downloader*\nSend \`${p}video <topic or TikTok/MP4 link>\` or \`${p}dl <any media link>\`.`;
       }
-      const outcome = await downloadVideoFromUrlOrQuery(targetArg);
-      if (outcome.kind === 'video') {
-        const cap = outcome.caption || `🎬 *${outcome.title}* (${outcome.sourceName})`;
-        if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
-          try {
-            const videoPayload = {
-              video: outcome.buffer,
-              mimetype: outcome.mimetype,
-              gifPlayback: false,
-              caption: cap,
-              ...(outcome.jpegThumbnail ? { jpegThumbnail: outcome.jpegThumbnail } : {}),
-              ...(outcome.width ? { width: outcome.width } : {}),
-              ...(outcome.height ? { height: outcome.height } : {}),
-              ...(outcome.seconds ? { seconds: outcome.seconds } : {}),
+      return this.runTrackedTask(
+        chatId,
+        wireJid,
+        rawMsg,
+        meta,
+        `Download video (${targetArg.slice(0, 32)})`,
+        ['Finding video stream', 'Downloading & optimizing MP4', 'Sending video to chat'],
+        async (advance) => {
+          const outcome = await downloadVideoFromUrlOrQuery(targetArg);
+          if (outcome.kind === 'video') {
+            await advance(1, `Downloaded ${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB (${outcome.sourceName})`);
+            const cap = outcome.caption || `🎬 *${outcome.title}* (${outcome.sourceName})`;
+            if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+              await advance(2, 'Uploading video to WhatsApp');
+              try {
+                const videoPayload = {
+                  video: outcome.buffer,
+                  mimetype: outcome.mimetype,
+                  gifPlayback: false,
+                  caption: cap,
+                  ...(outcome.jpegThumbnail ? { jpegThumbnail: outcome.jpegThumbnail } : {}),
+                  ...(outcome.width ? { width: outcome.width } : {}),
+                  ...(outcome.height ? { height: outcome.height } : {}),
+                  ...(outcome.seconds ? { seconds: outcome.seconds } : {}),
+                };
+                const sentVid = await this.sock.sendMessage(
+                  wireJid,
+                  videoPayload,
+                  rawMsg ? { quoted: rawMsg } : undefined
+                );
+                this.trackSentMessage(sentVid?.key?.id, sentVid?.key, wireJid, sentVid);
+                return { result: null, markMediaDone: true };
+              } catch (err) {
+                return {
+                  result: `${cap}\n_(Video upload failed: ${err instanceof Error ? err.message : 'Error'})_`,
+                };
+              }
+            }
+            return {
+              result: `${cap}\n✅ Video ready (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB ${outcome.mimetype}).`,
             };
-            const sentVid = await this.sock.sendMessage(
-              wireJid,
-              videoPayload,
-              rawMsg ? { quoted: rawMsg } : undefined
-            );
-            this.trackSentMessage(sentVid?.key?.id, sentVid?.key, wireJid, sentVid);
-            return null;
-          } catch (err) {
-            return `${cap}\n_(Video upload failed: ${err instanceof Error ? err.message : 'Error'})_`;
           }
+          if (outcome.kind === 'audio') {
+            if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+              await advance(2, 'Uploading audio to WhatsApp');
+              const sentAud = await this.sock.sendMessage(
+                wireJid,
+                { audio: outcome.buffer, mimetype: outcome.mimetype, ptt: false },
+                rawMsg ? { quoted: rawMsg } : undefined
+              );
+              this.trackSentMessage(sentAud?.key?.id, sentAud?.key, wireJid, sentAud);
+            }
+            return {
+              result: `🎵 *${outcome.title}* (${outcome.sourceName}, ${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)`,
+            };
+          }
+          if (outcome.kind === 'image') {
+            if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
+              await advance(2, 'Uploading image to WhatsApp');
+              const sentImg = await this.sock.sendMessage(
+                wireJid,
+                { image: outcome.buffer, caption: outcome.title },
+                rawMsg ? { quoted: rawMsg } : undefined
+              );
+              this.trackSentMessage(sentImg?.key?.id, sentImg?.key, wireJid, sentImg);
+              return { result: null, markMediaDone: true };
+            }
+            return {
+              result: `🖼️ *${outcome.title}* (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)`,
+            };
+          }
+          const linkList = outcome.links.map((l) => `• *${l.label}:* ${l.url}`).join('\n');
+          return {
+            result: `🎬 *${outcome.title}*\n${outcome.summary}${linkList ? `\n\n${linkList}` : ''}`,
+          };
         }
-        return `${cap}\n✅ Video ready (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB ${outcome.mimetype}).`;
-      }
-      if (outcome.kind === 'audio') {
-        if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
-          const sentAud = await this.sock.sendMessage(
-            wireJid,
-            { audio: outcome.buffer, mimetype: outcome.mimetype, ptt: false },
-            rawMsg ? { quoted: rawMsg } : undefined
-          );
-          this.trackSentMessage(sentAud?.key?.id, sentAud?.key, wireJid, sentAud);
-        }
-        return `🎵 *${outcome.title}* (${outcome.sourceName}, ${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)`;
-      }
-      if (outcome.kind === 'image') {
-        if (this.sock && this.connectionState === 'connected' && !chatId.startsWith('console')) {
-          const sentImg = await this.sock.sendMessage(
-            wireJid,
-            { image: outcome.buffer, caption: outcome.title },
-            rawMsg ? { quoted: rawMsg } : undefined
-          );
-          this.trackSentMessage(sentImg?.key?.id, sentImg?.key, wireJid, sentImg);
-          return null;
-        }
-        return `🖼️ *${outcome.title}* (${Math.max(1, Math.round(outcome.buffer.length / 1024))} KB)`;
-      }
-      const linkList = outcome.links.map((l) => `• *${l.label}:* ${l.url}`).join('\n');
-      return `🎬 *${outcome.title}*\n${outcome.summary}${linkList ? `\n\n${linkList}` : ''}`;
+      );
     }
 
     // Smart Browser Media & Task Router: handle .Example.com use (example) and (example) to do X, or media links directly!
@@ -5596,7 +5857,20 @@ export class WhatsAppBotManager {
           .replace(new RegExp(escBare, 'i'), ' ')
           .replace(/\s+/g, ' ')
           .trim();
-        return openAnyLink(primaryUrl, focus);
+        return this.runTrackedTask(
+          chatId,
+          wireJid,
+          rawMsg,
+          meta,
+          `Browse ${bareDomainOrPath.slice(0, 36)}`,
+          ['Parsing URL & task inputs', 'Fetching site, forms & sub-pages', 'Completing task & formatting report'],
+          async (advance) => {
+            await advance(1, `Reading ${bareDomainOrPath.slice(0, 40)}`);
+            const pageReply = await openAnyLink(primaryUrl, focus);
+            await advance(2, 'Task output ready');
+            return { result: pageReply };
+          }
+        );
       }
     }
 
@@ -5826,7 +6100,19 @@ GAMES=${GAMES_CATALOG.length}`;
       return this.pendingDetailByChat.get(chatId)!.question;
     }
 
-    return this.executeDynamicCommand(cmd, args, senderName, p);
+    return this.runTrackedTask(
+      chatId,
+      wireJid,
+      rawMsg,
+      meta,
+      `Process ${p}${cmd}`,
+      ['Analyzing request & context', 'Generating response'],
+      async (advance) => {
+        await advance(1, 'Preparing final answer');
+        const out = await this.executeDynamicCommand(cmd, args, senderName, p);
+        return { result: out };
+      }
+    );
   }
 
   private async executeDynamicCommand(
