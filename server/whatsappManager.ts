@@ -16,6 +16,7 @@ import {
   normalizeMessageContent,
   jidNormalizedUser,
   getContentType,
+  type GroupMetadata,
   type WASocket,
   type WAMessage,
 } from '@whiskeysockets/baileys';
@@ -307,6 +308,11 @@ export class WhatsAppBotManager {
     }
   >();
   private msgStoreSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private emitStateTimer: ReturnType<typeof setTimeout> | null = null;
+  private sessionAvailableCached = false;
+  private linkedPlatformCached: string | null = null;
+  private pendingMediaTasks = new Map<string, Promise<void>>();
+  private groupMetadataCache = new Map<string, { data: GroupMetadata; expiresAt: number }>();
   private lastViewOnceByChat = new Map<string, WAMessage>();
   private lastViewOnceGlobal: WAMessage | null = null;
   private lastViewOnceRecordByChat = new Map<string, SavedMediaRecord>();
@@ -472,8 +478,15 @@ export class WhatsAppBotManager {
       });
     }
 
-    for (const entry of toDelete.values()) {
-      await this.deleteMessageCleanly(activeSock, chatId, entry);
+    if (toDelete.size > 0) {
+      await Promise.race([
+        Promise.allSettled(
+          Array.from(toDelete.values()).map((entry) =>
+            this.deleteMessageCleanly(activeSock, chatId, entry)
+          )
+        ),
+        new Promise((r) => setTimeout(r, 750)),
+      ]);
     }
   }
 
@@ -600,11 +613,12 @@ export class WhatsAppBotManager {
     }
     this.authDir = resolvedAuthDir;
     this.mediaDir = resolvedMediaDir;
+    this.refreshCredsCacheFromDisk();
     this.hydrateMediaVaultFromDisk();
     this.hydrateMsgStoreFromDisk();
     this.hydrateAntiVvConfigFromDisk();
     this.hydrateBotMemoryFromDisk();
-    this.pushLog('system', 'WASBOT.io', 'Levanter msgstore, RPG 3D/2D & multiplayer router initialized.');
+    this.pushLog('system', 'WASBOT.io', 'Levanter msgstore, RPG 3D/2D & fast command router initialized.');
 
     setMultiplayerNotifier((chatId, message, room) => {
       if (room && this.onMultiplayerUpdate) {
@@ -633,8 +647,20 @@ export class WhatsAppBotManager {
     this.emitState();
   }
 
-  private emitState(): void {
-    this.onBroadcast(this.getPublicState());
+  private emitState(immediate = false): void {
+    if (immediate) {
+      if (this.emitStateTimer) {
+        clearTimeout(this.emitStateTimer);
+        this.emitStateTimer = null;
+      }
+      this.onBroadcast(this.getPublicState());
+      return;
+    }
+    if (this.emitStateTimer) return;
+    this.emitStateTimer = setTimeout(() => {
+      this.emitStateTimer = null;
+      this.onBroadcast(this.getPublicState());
+    }, 150);
   }
 
   private isCredsPaired(
@@ -644,38 +670,40 @@ export class WhatsAppBotManager {
     return Boolean(creds.registered || (creds.account && creds.me?.id));
   }
 
-  private hasSavedPairedSessionOnDisk(): boolean {
-    const credsPath = path.join(this.authDir, 'creds.json');
-    if (!fs.existsSync(credsPath)) return false;
+  private refreshCredsCacheFromDisk(): void {
     try {
+      const credsPath = path.join(this.authDir, 'creds.json');
+      if (!fs.existsSync(credsPath)) {
+        this.sessionAvailableCached = false;
+        this.linkedPlatformCached = null;
+        return;
+      }
       const parsed = JSON.parse(fs.readFileSync(credsPath, 'utf-8')) as {
         registered?: boolean;
         account?: unknown;
         me?: { id?: string };
+        platform?: unknown;
       };
-      return this.isCredsPaired(parsed);
+      this.sessionAvailableCached = this.isCredsPaired(parsed);
+      this.linkedPlatformCached =
+        typeof parsed?.platform === 'string' && parsed.platform.trim() ? parsed.platform.trim() : null;
     } catch {
-      return false;
+      this.sessionAvailableCached = false;
     }
+  }
+
+  private hasSavedPairedSessionOnDisk(): boolean {
+    this.refreshCredsCacheFromDisk();
+    return this.sessionAvailableCached;
   }
 
   private getLinkedPlatform(): string | null {
     const livePlatform = this.sock?.authState?.creds?.platform;
     if (typeof livePlatform === 'string' && livePlatform.trim()) {
-      return livePlatform.trim();
+      this.linkedPlatformCached = livePlatform.trim();
+      return this.linkedPlatformCached;
     }
-    try {
-      const credsPath = path.join(this.authDir, 'creds.json');
-      if (fs.existsSync(credsPath)) {
-        const parsed = JSON.parse(fs.readFileSync(credsPath, 'utf-8')) as { platform?: unknown };
-        if (typeof parsed?.platform === 'string' && parsed.platform.trim()) {
-          return parsed.platform.trim();
-        }
-      }
-    } catch {
-      // Ignore disk read errors
-    }
-    return null;
+    return this.linkedPlatformCached;
   }
 
   private readSavedCompanionMode(): 'android' | 'web' {
@@ -728,7 +756,9 @@ export class WhatsAppBotManager {
       customCommands: listCustomCommands(),
       logs: this.logs,
       startedAt: this.startedAt,
-      sessionAvailable: this.hasSavedPairedSessionOnDisk(),
+      sessionAvailable: this.sock?.authState?.creds
+        ? this.isCredsPaired(this.sock.authState.creds) || this.sessionAvailableCached
+        : this.sessionAvailableCached,
       envSessionConfigured: Boolean((process.env.SESSION_ID || process.env.WASBOT_SESSION_ID || '').trim()),
       protection: {
         antivv: this.isPluginOn('antivv'),
@@ -838,6 +868,10 @@ export class WhatsAppBotManager {
       clearTimeout(this.msgStoreSaveTimer);
       this.msgStoreSaveTimer = null;
     }
+    if (this.emitStateTimer) {
+      clearTimeout(this.emitStateTimer);
+      this.emitStateTimer = null;
+    }
     this.saveMsgStoreToDiskNow();
     await this.cleanupSocketOnly();
   }
@@ -854,6 +888,9 @@ export class WhatsAppBotManager {
         this.sock.ev.removeAllListeners('messages.upsert');
         this.sock.ev.removeAllListeners('messages.update');
         this.sock.ev.removeAllListeners('messaging-history.set');
+        this.sock.ev.removeAllListeners('groups.upsert');
+        this.sock.ev.removeAllListeners('groups.update');
+        this.sock.ev.removeAllListeners('group-participants.update');
         this.sock.ev.removeAllListeners('blocklist.set');
         this.sock.ev.removeAllListeners('blocklist.update');
         this.sock.end(undefined);
@@ -875,6 +912,8 @@ export class WhatsAppBotManager {
       }
       this.rawMessagesById.clear();
       this.recentMessages.clear();
+      this.sessionAvailableCached = false;
+      this.linkedPlatformCached = null;
       try {
         fs.rmSync(path.join(this.mediaDir, 'msgstore.json'), { force: true });
       } catch {
@@ -900,11 +939,14 @@ export class WhatsAppBotManager {
     this.botCleanedIds.clear();
     this.sentKeysByChat.clear();
     this.pendingDetailByChat.clear();
+    this.pendingMediaTasks.clear();
+    this.groupMetadataCache.clear();
     this.lidToPnMap.clear();
     this.latestWireJidByChat.clear();
     this.mChatHistoryByChat.clear();
     this.placeholderResendMap.clear();
     this.pushLog('system', 'WASBOT.io', clearAuth ? 'Session disconnected and local auth cleared.' : 'Socket disconnected.');
+    this.emitState(true);
     return this.getPublicState();
   }
 
@@ -949,6 +991,7 @@ export class WhatsAppBotManager {
     fs.rmSync(this.authDir, { recursive: true, force: true });
     fs.mkdirSync(this.authDir, { recursive: true });
     fs.writeFileSync(path.join(this.authDir, 'creds.json'), jsonStr, 'utf-8');
+    this.refreshCredsCacheFromDisk();
     this.pushLog('system', 'WASBOT.io', 'Restored credentials from SESSION_ID. Connecting...');
     return this.startSocket('qr', null, false);
   }
@@ -1041,17 +1084,20 @@ export class WhatsAppBotManager {
     return hasKey || hasPath;
   }
 
+  private serializeMsgStoreJson(): string {
+    const entries = Array.from(this.rawMessagesById.values()).slice(-600);
+    return JSON.stringify(entries, (_k, v) => {
+      if (v instanceof Uint8Array || Buffer.isBuffer(v)) {
+        return { __u8: Buffer.from(v).toString('base64') };
+      }
+      return v;
+    });
+  }
+
   private saveMsgStoreToDiskNow(): void {
     try {
       const storeFile = path.join(this.mediaDir, 'msgstore.json');
-      const entries = Array.from(this.rawMessagesById.values()).slice(-1500);
-      const json = JSON.stringify(entries, (_k, v) => {
-        if (v instanceof Uint8Array || Buffer.isBuffer(v)) {
-          return { __u8: Buffer.from(v).toString('base64') };
-        }
-        return v;
-      });
-      fs.writeFileSync(storeFile, json, 'utf-8');
+      fs.writeFileSync(storeFile, this.serializeMsgStoreJson(), 'utf-8');
     } catch {
       // Non-fatal if temp disk write fails
     }
@@ -1061,8 +1107,14 @@ export class WhatsAppBotManager {
     if (this.msgStoreSaveTimer) return;
     this.msgStoreSaveTimer = setTimeout(() => {
       this.msgStoreSaveTimer = null;
-      this.saveMsgStoreToDiskNow();
-    }, 850);
+      const storeFile = path.join(this.mediaDir, 'msgstore.json');
+      try {
+        const json = this.serializeMsgStoreJson();
+        void fs.promises.writeFile(storeFile, json, 'utf-8').catch(() => {});
+      } catch {
+        // Non-fatal
+      }
+    }, 1200);
   }
 
   private hydrateMsgStoreFromDisk(): void {
@@ -2123,6 +2175,15 @@ export class WhatsAppBotManager {
         waVersion = undefined;
       }
 
+      const getCachedGroupMetadata = async (jid: string): Promise<GroupMetadata | undefined> => {
+        const cached = this.groupMetadataCache.get(jid);
+        if (cached && cached.expiresAt > Date.now()) {
+          return cached.data;
+        }
+        if (cached) this.groupMetadataCache.delete(jid);
+        return undefined;
+      };
+
       const logger = pino({ level: 'silent' });
       const sock = makeWASocket({
         ...(waVersion ? { version: waVersion } : {}),
@@ -2137,9 +2198,11 @@ export class WhatsAppBotManager {
         qrTimeout: mode === 'phone' ? 180_000 : 60_000,
         syncFullHistory: false,
         markOnlineOnConnect: false,
+        generateHighQualityLinkPreview: false,
         retryRequestDelayMs: 350,
         maxMsgRetryCount: 5,
         shouldSyncHistoryMessage: () => Boolean(this.oldChatSync),
+        cachedGroupMetadata: getCachedGroupMetadata,
         placeholderResendCache: this.placeholderResendCache,
         getMessage: async (key) => {
           if (!key?.id) return undefined;
@@ -2156,7 +2219,35 @@ export class WhatsAppBotManager {
       let credsSaveQueue = Promise.resolve();
 
       sock.ev.on('creds.update', () => {
+        this.sessionAvailableCached = this.isCredsPaired(sock.authState.creds);
+        if (typeof sock.authState.creds.platform === 'string' && sock.authState.creds.platform.trim()) {
+          this.linkedPlatformCached = sock.authState.creds.platform.trim();
+        }
         credsSaveQueue = credsSaveQueue.then(() => saveCreds()).catch(() => {});
+      });
+
+      const cacheGroupMeta = (meta: GroupMetadata) => {
+        if (!meta?.id) return;
+        this.groupMetadataCache.set(meta.id, {
+          data: meta,
+          expiresAt: Date.now() + 5 * 60_000,
+        });
+        if (this.groupMetadataCache.size > 300) {
+          const oldest = this.groupMetadataCache.keys().next().value;
+          if (oldest) this.groupMetadataCache.delete(oldest);
+        }
+      };
+
+      sock.ev.on('groups.upsert', (groups) => {
+        for (const g of groups) cacheGroupMeta(g);
+      });
+      sock.ev.on('groups.update', (updates) => {
+        for (const u of updates) {
+          if (u.id) this.groupMetadataCache.delete(u.id);
+        }
+      });
+      sock.ev.on('group-participants.update', ({ id }) => {
+        if (id) this.groupMetadataCache.delete(id);
       });
 
       sock.ev.on('connection.update', async (update) => {
@@ -2175,12 +2266,13 @@ export class WhatsAppBotManager {
               this.connectionState = 'qr';
               this.lastError = null;
               this.pushLog('system', 'WhatsApp', 'Fresh QR code ready to scan.');
+              this.emitState(true);
             }
           } catch (err) {
             if (mode === 'qr') {
               this.lastError = err instanceof Error ? err.message : 'Failed to render QR code.';
               this.connectionState = 'error';
-              this.emitState();
+              this.emitState(true);
             }
           }
         }
@@ -2203,6 +2295,7 @@ export class WhatsAppBotManager {
             this.connectionState = 'pairing_code';
             this.lastError = null;
             this.pushLog('system', 'WhatsApp', `Pairing code issued for +${phoneDigits}: ${formatted}`);
+            this.emitState(true);
           } catch (err) {
             const rawErr = err instanceof Error ? err.message : 'Unable to request pairing code.';
             this.lastError = rawErr.includes('rate-overlimit')
@@ -2210,11 +2303,14 @@ export class WhatsAppBotManager {
               : rawErr;
             this.connectionState = 'error';
             this.pushLog('system', 'WhatsApp', this.lastError);
+            this.emitState(true);
           }
         }
 
         if (connection === 'open') {
           this.connectionState = 'connected';
+          this.sessionAvailableCached = true;
+          this.linkedPlatformCached = sock.authState?.creds?.platform || this.linkedPlatformCached;
           this.qrDataUrl = null;
           this.pairingCode = null;
           this.lastError = null;
@@ -2230,6 +2326,7 @@ export class WhatsAppBotManager {
             'WhatsApp',
             `Connected as ${this.userName} (${this.userJid || 'active'}) · ${sessionLabel}.`
           );
+          this.emitState(true);
 
           if (!this.welcomeSentForSession) {
             this.welcomeSentForSession = true;
@@ -2387,13 +2484,14 @@ export class WhatsAppBotManager {
                 const senderRaw = keyExt.participantAlt || item.key?.participant || updRemoteJid;
                 const senderId = this.resolveCanonicalChatId(senderRaw);
                 const senderLabel = senderId.split('@')[0];
-                await this.cacheAndProcessIncomingMedia(
+                this.queueIncomingMediaProcessing(
                   updMsgObj,
                   updRemoteJid,
                   senderLabel,
                   senderId,
-                  canonical
-                ).catch(() => {});
+                  canonical,
+                  true
+                );
               }
             }
           }
@@ -2492,417 +2590,10 @@ export class WhatsAppBotManager {
       });
 
       sock.ev.on('messages.upsert', async ({ messages, type }) => {
-        for (const msg of messages) {
-          if (!msg.message) {
-            const isVoStub =
-              Boolean((msg.key as { isViewOnce?: boolean } | undefined)?.isViewOnce) ||
-              msg.messageStubParameters?.[0] === 'Message absent from node';
-            if (isVoStub && msg.key?.id && msg.key?.remoteJid) {
-              const canRequestPdo = typeof sock.requestPlaceholderResend === 'function';
-              const stubKeyExt = msg.key as { remoteJidAlt?: string; participantAlt?: string };
-              this.unavailableViewOnceIds.add(msg.key.id);
-              this.unavailableViewOnceInfoById.set(msg.key.id, {
-                key: msg.key,
-                remoteJidAlt: stubKeyExt.remoteJidAlt,
-                participantAlt: stubKeyExt.participantAlt,
-                timestamp: this.extractMsgTimestamp(msg),
-                ...(canRequestPdo ? { pdoRequestedAt: Date.now() } : {}),
-              });
-              if (this.unavailableViewOnceIds.size > 120) {
-                const oldest = this.unavailableViewOnceIds.values().next().value;
-                if (oldest) {
-                  this.unavailableViewOnceIds.delete(oldest);
-                  this.unavailableViewOnceInfoById.delete(oldest);
-                }
-              }
-              // Actively request PDO Placeholder Resend from primary phone (Baileys skips view_once_unavailable_fanout by default)
-              if (canRequestPdo) {
-                const isGroupStub = msg.key.remoteJid.endsWith('@g.us');
-                const cleanKey = {
-                  remoteJid: msg.key.remoteJid,
-                  fromMe: Boolean(msg.key.fromMe),
-                  id: msg.key.id,
-                  ...(!msg.key.fromMe && isGroupStub && msg.key.participant
-                    ? { participant: msg.key.participant }
-                    : {}),
-                };
-                void sock.requestPlaceholderResend(cleanKey, msg as unknown as Record<string, unknown>).catch(() => {});
-              }
-              this.pushLog(
-                'system',
-                'View-Once',
-                `View-Once stub ${msg.key.id} arrived without fanout keys — requested PDO resend from phone.`
-              );
-            }
-            continue;
-          }
-          if (msg.key.id) {
-            const hasContent =
-              Boolean(getContentType(msg.message as Parameters<typeof getContentType>[0])) ||
-              Boolean(this.extractMediaDetails(msg.message as Record<string, unknown>));
-            if (hasContent) {
-              if (this.unavailableViewOnceIds.has(msg.key.id)) {
-                this.recordVvDiag('pdo-received', `id=${msg.key.id} keys=${Object.keys(msg.message as Record<string, unknown>).join(',')}`);
-              }
-              this.unavailableViewOnceIds.delete(msg.key.id);
-              this.unavailableViewOnceInfoById.delete(msg.key.id);
-            }
-          }
-          if (msg.key.id && this.sentMessageIds.has(msg.key.id)) continue;
-          const remoteJid = msg.key.remoteJid;
-          if (!remoteJid || remoteJid === 'status@broadcast') continue;
-
-          const keyExt = msg.key as { remoteJidAlt?: string; participantAlt?: string };
-          const remoteJidAlt = keyExt.remoteJidAlt;
-          const participantAlt = keyExt.participantAlt;
-          this.registerLidMapping(msg.key.participant, participantAlt);
-          const canonicalChatId = this.resolveCanonicalChatId(remoteJid, remoteJidAlt);
-          this.latestWireJidByChat.set(canonicalChatId, remoteJid);
-
-          for (const alias of this.getChatAliases(remoteJid, remoteJidAlt)) {
-            this.knownChatJids.add(alias);
-          }
-          // Cache raw message synchronously BEFORE any await so quoted .vv & anti-delete lookups always find it
-          this.cacheRawMessage(msg);
-          if (this.newChatSync) {
-            this.syncedNewMessagesCount += 1;
-            this.lastSyncAt = new Date().toISOString();
-          }
-
-          const isFromMe = Boolean(msg.key.fromMe);
-          const isOwner = isFromMe || this.isOwnMessageKey(msg.key);
-          const selfJid = this.getSelfJid() || 'owner@self';
-          const participantRaw = participantAlt || msg.key.participant;
-          // Distinct per-user senderId even in 1-on-1 DMs so .mp multiplayer adds other players cleanly!
-          const senderId = isFromMe
-            ? selfJid
-            : participantRaw
-            ? this.resolveCanonicalChatId(participantRaw)
-            : canonicalChatId;
-          const senderLabel = isFromMe
-            ? this.userName || msg.pushName || 'Host'
-            : msg.pushName || senderId.split('@')[0];
-
-          const unwrapped = this.unwrapMessageContent(msg.message as Record<string, unknown>);
-          const protoMsg =
-            msg.message.protocolMessage ||
-            (unwrapped?.protocolMessage as typeof msg.message.protocolMessage | undefined);
-
-          // Update cached message text on WhatsApp MESSAGE_EDIT (protocolMessage.type === 14)
-          if (protoMsg && protoMsg.type === 14 && protoMsg.key?.id && protoMsg.editedMessage) {
-            const editedText = this.extractPlainText(protoMsg.editedMessage as Record<string, unknown>);
-            const existing = this.recentMessages.get(protoMsg.key.id);
-            if (editedText && existing) {
-              existing.text = editedText;
-            }
-          }
-
-          // Capture Revoke / Deleted Texts & Media
-          // NOTE: NEVER check protoMsg.key.fromMe! In WhatsApp protobuf, protoMsg.key.fromMe is TRUE
-          // from the *deleter's* perspective whenever ANY other person deletes their own message!
-          if (
-            (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) ||
-            msg.messageStubType === 1 ||
-            msg.messageStubType === 68
-          ) {
-            const targetId = protoMsg?.key?.id || msg.key.id;
-            if (targetId && !this.botCleanedIds.has(targetId) && !this.sentMessageIds.has(targetId)) {
-              let cachedText = this.recentMessages.get(targetId);
-              const cachedMedia = this.mediaVault.get(targetId);
-              const cachedRaw = this.rawMessagesById.get(targetId);
-
-              if (!cachedText && cachedRaw?.message && cachedRaw.key?.remoteJid) {
-                const recoveredPlain = this.extractPlainText(cachedRaw.message as Record<string, unknown>);
-                if (recoveredPlain) {
-                  const sLabel =
-                    cachedRaw.pushName ||
-                    (cachedRaw.key.participant || cachedRaw.key.remoteJid).split('@')[0];
-                  cachedText = {
-                    chatId: cachedRaw.key.remoteJid,
-                    canonicalChatId: this.resolveCanonicalChatId(
-                      cachedRaw.key.remoteJid,
-                      (cachedRaw.key as { remoteJidAlt?: string }).remoteJidAlt
-                    ),
-                    sender: sLabel,
-                    text: recoveredPlain,
-                    fromMe: Boolean(cachedRaw.key.fromMe),
-                    msg: cachedRaw,
-                  };
-                }
-              }
-
-              const isOwnDelete =
-                isFromMe ||
-                Boolean(cachedText?.fromMe) ||
-                Boolean(cachedRaw?.key?.fromMe) ||
-                Boolean(cachedMedia?.fromMe);
-              if (isOwnDelete) {
-                this.recentMessages.delete(targetId);
-                continue;
-              }
-
-              if (cachedText && this.isPluginOn('antiviewdelettext')) {
-                this.recordDeletedRecord(targetId, cachedText);
-              }
-              if (cachedMedia) {
-                await this.recordAndRestoreDeletedMedia(targetId, cachedMedia).catch(() => {});
-              }
-            }
-            continue;
-          }
-
-          // Cache incoming plain text SYNCHRONOUSLY BEFORE any await so rapid deletes are NEVER missed!
-          const text = this.extractPlainText(msg.message as Record<string, unknown>);
-          if (text && msg.key.id) {
-            this.recentMessages.set(msg.key.id, {
-              chatId: remoteJid,
-              canonicalChatId,
-              sender: senderLabel,
-              text,
-              fromMe: isFromMe,
-              msg,
-            });
-            if (this.recentMessages.size > 500) {
-              const oldest = this.recentMessages.keys().next().value;
-              if (oldest) this.recentMessages.delete(oldest);
-            }
-          }
-
-          // Immediately decrypt & cache View-Once AND Voice Notes / Videos / Images / Stickers
-          // MUST run BEFORE `if (!text) continue;` so uncaptioned media is always captured!
-          await this.cacheAndProcessIncomingMedia(msg, remoteJid, senderLabel, senderId, canonicalChatId).catch((err) => {
-            this.pushLog(
-              'system',
-              'Media Cache',
-              `Media cache error: ${err instanceof Error ? err.message : 'Unknown error'}`
-            );
-          });
-
-          const rpgButtonCmd = !text ? extractRpgButtonCmd(msg) : null;
-          const incomingText = text || (rpgButtonCmd ? `${this.prefix}rpg ${rpgButtonCmd}` : '');
-          if (!incomingText) continue;
-          if (type !== 'notify') continue;
-
-          if (!isOwner && this.blockedJids.has(senderId)) continue;
-
-          // Owner-only private mode: DO NOT respond to other users' commands —
-          // ONLY allow joining/playing inside an active .mp multiplayer game in this chat!
-          if (this.botMode === 'private' && !isOwner) {
-            if (this.isPluginOn('games') && hasActiveMultiplayerGame(canonicalChatId)) {
-              const cleanTrim = incomingText.trim();
-              const matchedPfx = Array.from(new Set([this.prefix, '.', '!', '/', '#'])).find((px) =>
-                cleanTrim.startsWith(px)
-              );
-              const stripped = matchedPfx ? cleanTrim.slice(matchedPfx.length).trim() : cleanTrim;
-              const firstWord = stripped.toLowerCase().split(/\s+/)[0];
-              let guestReply: string | null = null;
-              const guestMeta = { isGameTurn: false };
-
-              if (firstWord === 'enter' || firstWord === 'join') {
-                guestReply = handleChatGameCommand(
-                  canonicalChatId,
-                  'enter',
-                  '',
-                  this.prefix,
-                  senderId,
-                  senderLabel
-                );
-                if (guestReply) guestMeta.isGameTurn = true;
-              } else if (firstWord === 'players' || firstWord === 'scores' || firstWord === 'lb') {
-                guestReply = handleChatGameCommand(
-                  canonicalChatId,
-                  firstWord,
-                  '',
-                  this.prefix,
-                  senderId,
-                  senderLabel
-                );
-              } else if (!matchedPfx) {
-                guestReply = handleActiveGameReply(
-                  canonicalChatId,
-                  cleanTrim,
-                  this.prefix,
-                  senderId,
-                  senderLabel,
-                  false
-                );
-                if (guestReply) guestMeta.isGameTurn = true;
-              }
-
-              if (guestReply) {
-                this.pushLog('in', senderLabel, incomingText);
-                const hasGameAfter = hasActiveChatGame(canonicalChatId);
-                if (guestMeta.isGameTurn) {
-                  await this.sendGameBoardOrEdit(
-                    sock,
-                    remoteJid,
-                    guestReply,
-                    hasGameAfter,
-                    msg,
-                    true,
-                    canonicalChatId
-                  );
-                } else {
-                  let sentMsg: WAMessage | undefined;
-                  try {
-                    sentMsg = await sock.sendMessage(remoteJid, { text: guestReply }, { quoted: msg });
-                  } catch {
-                    sentMsg = (await sock.sendMessage(remoteJid, { text: guestReply }).catch(() => undefined)) || undefined;
-                  }
-                  this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
-                }
-                this.pushLog('out', 'WASBOT.io', guestReply);
-              }
-            }
-            continue;
-          }
-
-          this.pushLog('in', senderLabel, incomingText);
-
-          // Enforce live blocked word filter on non-command messages
-          const lowerText = incomingText.toLowerCase();
-          const pfxHit = [this.prefix, '.', '!', '/', '#'].some((px) => incomingText.trim().startsWith(px));
-          if (!pfxHit && !isOwner && this.blockedWordRules.length > 0) {
-            const matchedRule = this.blockedWordRules.find(
-              (r) =>
-                (r.scope === 'world' || r.scope === 'global' || r.scope === remoteJid || r.scope === canonicalChatId) &&
-                lowerText.includes(r.word)
-            );
-            if (matchedRule) {
-              await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
-              const warnSent = await sock
-                .sendMessage(remoteJid, {
-                  text: `🚫 *Blocked Word Removed:* "${matchedRule.word}" is restricted here, *${senderLabel}*.`,
-                })
-                .catch(() => null);
-              this.trackSentMessage(warnSent?.key?.id, warnSent?.key, remoteJid, warnSent);
-              continue;
-            }
-          }
-
-          const replyMeta: {
-            isGameTurn: boolean;
-            mentions?: string[];
-            sendRpgButtons?: boolean;
-            rpgVisual?: RpgVisualScene;
-          } = {
-            isGameTurn: false,
-          };
-          const reply = await this.processIncomingText(
-            canonicalChatId,
-            incomingText,
-            senderLabel,
-            senderId,
-            false,
-            msg,
-            false,
-            replyMeta,
-            remoteJid
-          );
-          if (reply) {
-            const hasGameAfter = hasActiveChatGame(canonicalChatId);
-            const isGameTurnReply = replyMeta.isGameTurn;
-
-            if (isGameTurnReply) {
-              // Automatically remove both players' moves + old board cleanly with zero "You deleted this message" tombstones
-              await this.sendGameBoardOrEdit(
-                sock,
-                remoteJid,
-                reply,
-                hasGameAfter,
-                msg,
-                true,
-                canonicalChatId
-              );
-            } else {
-              let sentMsg: WAMessage | undefined;
-              const mentionsOpt = replyMeta.mentions?.length ? { mentions: replyMeta.mentions } : {};
-              let rpgPng: Buffer | null = null;
-              if (replyMeta.rpgVisual) {
-                try {
-                  rpgPng = renderRpgScenePng(replyMeta.rpgVisual);
-                } catch (renderErr) {
-                  this.pushLog(
-                    'system',
-                    'RPG Visual',
-                    `Render fallback to text: ${renderErr instanceof Error ? renderErr.message : 'Error'}`
-                  );
-                }
-              }
-
-              if (rpgPng && rpgPng.length > 0 && replyMeta.rpgVisual) {
-                const shortCaption = `⚔️ *${replyMeta.rpgVisual.title}* · ${replyMeta.rpgVisual.viewMode.toUpperCase()} RPG`;
-                if (reply.length <= 980) {
-                  const imgPayload = { image: rpgPng, caption: reply, ...mentionsOpt };
-                  try {
-                    sentMsg = await sock.sendMessage(remoteJid, imgPayload, { quoted: msg });
-                  } catch {
-                    sentMsg =
-                      (await sock.sendMessage(remoteJid, imgPayload).catch(() => undefined)) || undefined;
-                  }
-                  this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
-                } else {
-                  let imgMsg: WAMessage | undefined;
-                  try {
-                    imgMsg = await sock.sendMessage(
-                      remoteJid,
-                      { image: rpgPng, caption: shortCaption },
-                      { quoted: msg }
-                    );
-                  } catch {
-                    imgMsg =
-                      (await sock
-                        .sendMessage(remoteJid, { image: rpgPng, caption: shortCaption })
-                        .catch(() => undefined)) || undefined;
-                  }
-                  this.trackSentMessage(imgMsg?.key?.id, imgMsg?.key, remoteJid, imgMsg);
-
-                  const txtPayload = { text: reply, ...mentionsOpt };
-                  sentMsg =
-                    (await sock.sendMessage(remoteJid, txtPayload).catch((err) => {
-                      this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
-                      return undefined;
-                    })) || undefined;
-                  this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
-                }
-              } else {
-                const sendPayload = { text: reply, ...mentionsOpt };
-                try {
-                  sentMsg = await sock.sendMessage(remoteJid, sendPayload, { quoted: msg });
-                } catch {
-                  sentMsg =
-                    (await sock.sendMessage(remoteJid, sendPayload).catch((err) => {
-                      this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
-                      return undefined;
-                    })) || undefined;
-                }
-                this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
-              }
-
-              if (replyMeta.sendRpgButtons) {
-                void sendRpgMenuButtons(sock, remoteJid, this.prefix)
-                  .then((btnMsgId) => {
-                    if (btnMsgId) {
-                      this.trackSentMessage(
-                        btnMsgId,
-                        { remoteJid, id: btnMsgId, fromMe: true },
-                        remoteJid
-                      );
-                    }
-                  })
-                  .catch((err) => {
-                    this.pushLog(
-                      'system',
-                      'RPG',
-                      `Menu buttons not sent: ${err instanceof Error ? err.message : 'Error'}`
-                    );
-                  });
-              }
-            }
-
-            this.pushLog('out', 'WASBOT.io', reply);
-          }
-        }
+        if (!Array.isArray(messages) || messages.length === 0) return;
+        await Promise.allSettled(
+          messages.map((msg) => this.handleUpsertMessage(sock, msg, type))
+        );
       });
 
       return this.getPublicState();
@@ -2911,6 +2602,457 @@ export class WhatsAppBotManager {
       this.lastError = err instanceof Error ? err.message : 'Unable to start WhatsApp socket.';
       this.pushLog('system', 'Error', this.lastError);
       return this.getPublicState();
+    }
+  }
+
+  private queueIncomingMediaProcessing(
+    msg: WAMessage,
+    remoteJid: string,
+    senderLabel: string,
+    senderId: string,
+    canonicalChatId: string,
+    shouldDownload: boolean
+  ): void {
+    if (!shouldDownload || !msg.message) return;
+    const msgId = msg.key?.id;
+    const task = this.cacheAndProcessIncomingMedia(
+      msg,
+      remoteJid,
+      senderLabel,
+      senderId,
+      canonicalChatId
+    )
+      .catch((err) => {
+        this.pushLog(
+          'system',
+          'Media Cache',
+          `Media cache error: ${err instanceof Error ? err.message : 'Unknown error'}`
+        );
+      })
+      .finally(() => {
+        if (msgId && this.pendingMediaTasks.get(msgId) === task) {
+          this.pendingMediaTasks.delete(msgId);
+        }
+      });
+    if (msgId) {
+      this.pendingMediaTasks.set(msgId, task);
+    }
+  }
+
+  private async handleUpsertMessage(
+    sock: WASocket,
+    msg: WAMessage,
+    type: string
+  ): Promise<void> {
+    if (!msg.message) {
+      const isVoStub =
+        Boolean((msg.key as { isViewOnce?: boolean } | undefined)?.isViewOnce) ||
+        msg.messageStubParameters?.[0] === 'Message absent from node';
+      if (isVoStub && msg.key?.id && msg.key?.remoteJid) {
+        const canRequestPdo = typeof sock.requestPlaceholderResend === 'function';
+        const stubKeyExt = msg.key as { remoteJidAlt?: string; participantAlt?: string };
+        this.unavailableViewOnceIds.add(msg.key.id);
+        this.unavailableViewOnceInfoById.set(msg.key.id, {
+          key: msg.key,
+          remoteJidAlt: stubKeyExt.remoteJidAlt,
+          participantAlt: stubKeyExt.participantAlt,
+          timestamp: this.extractMsgTimestamp(msg),
+          ...(canRequestPdo ? { pdoRequestedAt: Date.now() } : {}),
+        });
+        if (this.unavailableViewOnceIds.size > 120) {
+          const oldest = this.unavailableViewOnceIds.values().next().value;
+          if (oldest) {
+            this.unavailableViewOnceIds.delete(oldest);
+            this.unavailableViewOnceInfoById.delete(oldest);
+          }
+        }
+        // Actively request PDO Placeholder Resend from primary phone (Baileys skips view_once_unavailable_fanout by default)
+        if (canRequestPdo) {
+          const isGroupStub = msg.key.remoteJid.endsWith('@g.us');
+          const cleanKey = {
+            remoteJid: msg.key.remoteJid,
+            fromMe: Boolean(msg.key.fromMe),
+            id: msg.key.id,
+            ...(!msg.key.fromMe && isGroupStub && msg.key.participant
+              ? { participant: msg.key.participant }
+              : {}),
+          };
+          void sock.requestPlaceholderResend(cleanKey, msg as unknown as Record<string, unknown>).catch(() => {});
+        }
+        this.pushLog(
+          'system',
+          'View-Once',
+          `View-Once stub ${msg.key.id} arrived without fanout keys — requested PDO resend from phone.`
+        );
+      }
+      return;
+    }
+
+    if (msg.key.id) {
+      const hasContent =
+        Boolean(getContentType(msg.message as Parameters<typeof getContentType>[0])) ||
+        Boolean(this.extractMediaDetails(msg.message as Record<string, unknown>));
+      if (hasContent) {
+        if (this.unavailableViewOnceIds.has(msg.key.id)) {
+          this.recordVvDiag(
+            'pdo-received',
+            `id=${msg.key.id} keys=${Object.keys(msg.message as Record<string, unknown>).join(',')}`
+          );
+        }
+        this.unavailableViewOnceIds.delete(msg.key.id);
+        this.unavailableViewOnceInfoById.delete(msg.key.id);
+      }
+    }
+    if (msg.key.id && this.sentMessageIds.has(msg.key.id)) return;
+    const remoteJid = msg.key.remoteJid;
+    if (!remoteJid || remoteJid === 'status@broadcast') return;
+
+    const keyExt = msg.key as { remoteJidAlt?: string; participantAlt?: string };
+    const remoteJidAlt = keyExt.remoteJidAlt;
+    const participantAlt = keyExt.participantAlt;
+    this.registerLidMapping(msg.key.participant, participantAlt);
+    const canonicalChatId = this.resolveCanonicalChatId(remoteJid, remoteJidAlt);
+    this.latestWireJidByChat.set(canonicalChatId, remoteJid);
+
+    for (const alias of this.getChatAliases(remoteJid, remoteJidAlt)) {
+      this.knownChatJids.add(alias);
+    }
+    // Cache raw message synchronously BEFORE any await so quoted .vv & anti-delete lookups always find it
+    this.cacheRawMessage(msg);
+    if (this.newChatSync) {
+      this.syncedNewMessagesCount += 1;
+      this.lastSyncAt = new Date().toISOString();
+    }
+
+    const isFromMe = Boolean(msg.key.fromMe);
+    const isOwner = isFromMe || this.isOwnMessageKey(msg.key);
+    const selfJid = this.getSelfJid() || 'owner@self';
+    const participantRaw = participantAlt || msg.key.participant;
+    const senderId = isFromMe
+      ? selfJid
+      : participantRaw
+      ? this.resolveCanonicalChatId(participantRaw)
+      : canonicalChatId;
+    const senderLabel = isFromMe
+      ? this.userName || msg.pushName || 'Host'
+      : msg.pushName || senderId.split('@')[0];
+
+    const unwrapped = this.unwrapMessageContent(msg.message as Record<string, unknown>);
+    const protoMsg =
+      msg.message.protocolMessage ||
+      (unwrapped?.protocolMessage as typeof msg.message.protocolMessage | undefined);
+
+    // Update cached message text on WhatsApp MESSAGE_EDIT (protocolMessage.type === 14)
+    if (protoMsg && protoMsg.type === 14 && protoMsg.key?.id && protoMsg.editedMessage) {
+      const editedText = this.extractPlainText(protoMsg.editedMessage as Record<string, unknown>);
+      const existing = this.recentMessages.get(protoMsg.key.id);
+      if (editedText && existing) {
+        existing.text = editedText;
+      }
+    }
+
+    // Capture Revoke / Deleted Texts & Media
+    if (
+      (protoMsg && protoMsg.type === 0 && protoMsg.key?.id) ||
+      msg.messageStubType === 1 ||
+      msg.messageStubType === 68
+    ) {
+      const targetId = protoMsg?.key?.id || msg.key.id;
+      if (targetId && !this.botCleanedIds.has(targetId) && !this.sentMessageIds.has(targetId)) {
+        let cachedText = this.recentMessages.get(targetId);
+        const cachedMedia = this.mediaVault.get(targetId);
+        const cachedRaw = this.rawMessagesById.get(targetId);
+
+        if (!cachedText && cachedRaw?.message && cachedRaw.key?.remoteJid) {
+          const recoveredPlain = this.extractPlainText(cachedRaw.message as Record<string, unknown>);
+          if (recoveredPlain) {
+            const sLabel =
+              cachedRaw.pushName ||
+              (cachedRaw.key.participant || cachedRaw.key.remoteJid).split('@')[0];
+            cachedText = {
+              chatId: cachedRaw.key.remoteJid,
+              canonicalChatId: this.resolveCanonicalChatId(
+                cachedRaw.key.remoteJid,
+                (cachedRaw.key as { remoteJidAlt?: string }).remoteJidAlt
+              ),
+              sender: sLabel,
+              text: recoveredPlain,
+              fromMe: Boolean(cachedRaw.key.fromMe),
+              msg: cachedRaw,
+            };
+          }
+        }
+
+        const isOwnDelete =
+          isFromMe ||
+          Boolean(cachedText?.fromMe) ||
+          Boolean(cachedRaw?.key?.fromMe) ||
+          Boolean(cachedMedia?.fromMe);
+        if (isOwnDelete) {
+          this.recentMessages.delete(targetId);
+          return;
+        }
+
+        if (cachedText && this.isPluginOn('antiviewdelettext')) {
+          this.recordDeletedRecord(targetId, cachedText);
+        }
+        if (cachedMedia) {
+          await this.recordAndRestoreDeletedMedia(targetId, cachedMedia).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    // Cache incoming plain text SYNCHRONOUSLY BEFORE any await so rapid deletes are NEVER missed!
+    const text = this.extractPlainText(msg.message as Record<string, unknown>);
+    if (text && msg.key.id) {
+      this.recentMessages.set(msg.key.id, {
+        chatId: remoteJid,
+        canonicalChatId,
+        sender: senderLabel,
+        text,
+        fromMe: isFromMe,
+        msg,
+      });
+      if (this.recentMessages.size > 500) {
+        const oldest = this.recentMessages.keys().next().value;
+        if (oldest) this.recentMessages.delete(oldest);
+      }
+    }
+
+    // Levanter-style non-blocking media capture: NEVER stall text command replies while media downloads/uploads!
+    // Only auto-download live notify messages (not bulk append catch-up batches on reconnect).
+    this.queueIncomingMediaProcessing(
+      msg,
+      remoteJid,
+      senderLabel,
+      senderId,
+      canonicalChatId,
+      type === 'notify'
+    );
+
+    const rpgButtonCmd = !text ? extractRpgButtonCmd(msg) : null;
+    const incomingText = text || (rpgButtonCmd ? `${this.prefix}rpg ${rpgButtonCmd}` : '');
+    if (!incomingText) return;
+    if (type !== 'notify') return;
+
+    if (!isOwner && this.blockedJids.has(senderId)) return;
+
+    // Owner-only private mode: DO NOT respond to other users' commands —
+    // ONLY allow joining/playing inside an active .mp multiplayer game in this chat!
+    if (this.botMode === 'private' && !isOwner) {
+      if (this.isPluginOn('games') && hasActiveMultiplayerGame(canonicalChatId)) {
+        const cleanTrim = incomingText.trim();
+        const matchedPfx = Array.from(new Set([this.prefix, '.', '!', '/', '#'])).find((px) =>
+          cleanTrim.startsWith(px)
+        );
+        const stripped = matchedPfx ? cleanTrim.slice(matchedPfx.length).trim() : cleanTrim;
+        const firstWord = stripped.toLowerCase().split(/\s+/)[0];
+        let guestReply: string | null = null;
+        const guestMeta = { isGameTurn: false };
+
+        if (firstWord === 'enter' || firstWord === 'join') {
+          guestReply = handleChatGameCommand(
+            canonicalChatId,
+            'enter',
+            '',
+            this.prefix,
+            senderId,
+            senderLabel
+          );
+          if (guestReply) guestMeta.isGameTurn = true;
+        } else if (firstWord === 'players' || firstWord === 'scores' || firstWord === 'lb') {
+          guestReply = handleChatGameCommand(
+            canonicalChatId,
+            firstWord,
+            '',
+            this.prefix,
+            senderId,
+            senderLabel
+          );
+        } else if (!matchedPfx) {
+          guestReply = handleActiveGameReply(
+            canonicalChatId,
+            cleanTrim,
+            this.prefix,
+            senderId,
+            senderLabel,
+            false
+          );
+          if (guestReply) guestMeta.isGameTurn = true;
+        }
+
+        if (guestReply) {
+          this.pushLog('in', senderLabel, incomingText);
+          const hasGameAfter = hasActiveChatGame(canonicalChatId);
+          if (guestMeta.isGameTurn) {
+            await this.sendGameBoardOrEdit(
+              sock,
+              remoteJid,
+              guestReply,
+              hasGameAfter,
+              msg,
+              true,
+              canonicalChatId
+            );
+          } else {
+            let sentMsg: WAMessage | undefined;
+            try {
+              sentMsg = await sock.sendMessage(remoteJid, { text: guestReply }, { quoted: msg });
+            } catch {
+              sentMsg = (await sock.sendMessage(remoteJid, { text: guestReply }).catch(() => undefined)) || undefined;
+            }
+            this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+          }
+          this.pushLog('out', 'WASBOT.io', guestReply);
+        }
+      }
+      return;
+    }
+
+    this.pushLog('in', senderLabel, incomingText);
+
+    // Enforce live blocked word filter on non-command messages
+    const lowerText = incomingText.toLowerCase();
+    const pfxHit = [this.prefix, '.', '!', '/', '#'].some((px) => incomingText.trim().startsWith(px));
+    if (!pfxHit && !isOwner && this.blockedWordRules.length > 0) {
+      const matchedRule = this.blockedWordRules.find(
+        (r) =>
+          (r.scope === 'world' || r.scope === 'global' || r.scope === remoteJid || r.scope === canonicalChatId) &&
+          lowerText.includes(r.word)
+      );
+      if (matchedRule) {
+        await sock.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
+        const warnSent = await sock
+          .sendMessage(remoteJid, {
+            text: `🚫 *Blocked Word Removed:* "${matchedRule.word}" is restricted here, *${senderLabel}*.`,
+          })
+          .catch(() => null);
+        this.trackSentMessage(warnSent?.key?.id, warnSent?.key, remoteJid, warnSent);
+        return;
+      }
+    }
+
+    const replyMeta: {
+      isGameTurn: boolean;
+      mentions?: string[];
+      sendRpgButtons?: boolean;
+      rpgVisual?: RpgVisualScene;
+    } = {
+      isGameTurn: false,
+    };
+    const reply = await this.processIncomingText(
+      canonicalChatId,
+      incomingText,
+      senderLabel,
+      senderId,
+      false,
+      msg,
+      false,
+      replyMeta,
+      remoteJid
+    );
+    if (reply) {
+      const hasGameAfter = hasActiveChatGame(canonicalChatId);
+      const isGameTurnReply = replyMeta.isGameTurn;
+
+      if (isGameTurnReply) {
+        await this.sendGameBoardOrEdit(
+          sock,
+          remoteJid,
+          reply,
+          hasGameAfter,
+          msg,
+          true,
+          canonicalChatId
+        );
+      } else {
+        let sentMsg: WAMessage | undefined;
+        const mentionsOpt = replyMeta.mentions?.length ? { mentions: replyMeta.mentions } : {};
+        let rpgPng: Buffer | null = null;
+        if (replyMeta.rpgVisual) {
+          try {
+            rpgPng = renderRpgScenePng(replyMeta.rpgVisual);
+          } catch (renderErr) {
+            this.pushLog(
+              'system',
+              'RPG Visual',
+              `Render fallback to text: ${renderErr instanceof Error ? renderErr.message : 'Error'}`
+            );
+          }
+        }
+
+        if (rpgPng && rpgPng.length > 0 && replyMeta.rpgVisual) {
+          const shortCaption = `⚔️ *${replyMeta.rpgVisual.title}* · ${replyMeta.rpgVisual.viewMode.toUpperCase()} RPG`;
+          if (reply.length <= 980) {
+            const imgPayload = { image: rpgPng, caption: reply, ...mentionsOpt };
+            try {
+              sentMsg = await sock.sendMessage(remoteJid, imgPayload, { quoted: msg });
+            } catch {
+              sentMsg =
+                (await sock.sendMessage(remoteJid, imgPayload).catch(() => undefined)) || undefined;
+            }
+            this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+          } else {
+            let imgMsg: WAMessage | undefined;
+            try {
+              imgMsg = await sock.sendMessage(
+                remoteJid,
+                { image: rpgPng, caption: shortCaption },
+                { quoted: msg }
+              );
+            } catch {
+              imgMsg =
+                (await sock
+                  .sendMessage(remoteJid, { image: rpgPng, caption: shortCaption })
+                  .catch(() => undefined)) || undefined;
+            }
+            this.trackSentMessage(imgMsg?.key?.id, imgMsg?.key, remoteJid, imgMsg);
+
+            const txtPayload = { text: reply, ...mentionsOpt };
+            sentMsg =
+              (await sock.sendMessage(remoteJid, txtPayload).catch((err) => {
+                this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
+                return undefined;
+              })) || undefined;
+            this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+          }
+        } else {
+          const sendPayload = { text: reply, ...mentionsOpt };
+          try {
+            sentMsg = await sock.sendMessage(remoteJid, sendPayload, { quoted: msg });
+          } catch {
+            sentMsg =
+              (await sock.sendMessage(remoteJid, sendPayload).catch((err) => {
+                this.pushLog('system', 'WhatsApp', `Reply send failed: ${err instanceof Error ? err.message : 'Error'}`);
+                return undefined;
+              })) || undefined;
+          }
+          this.trackSentMessage(sentMsg?.key?.id, sentMsg?.key, remoteJid, sentMsg);
+        }
+
+        if (replyMeta.sendRpgButtons) {
+          void sendRpgMenuButtons(sock, remoteJid, this.prefix)
+            .then((btnMsgId) => {
+              if (btnMsgId) {
+                this.trackSentMessage(
+                  btnMsgId,
+                  { remoteJid, id: btnMsgId, fromMe: true },
+                  remoteJid
+                );
+              }
+            })
+            .catch((err) => {
+              this.pushLog(
+                'system',
+                'RPG',
+                `Menu buttons not sent: ${err instanceof Error ? err.message : 'Error'}`
+              );
+            });
+        }
+      }
+
+      this.pushLog('out', 'WASBOT.io', reply);
     }
   }
 
@@ -3639,6 +3781,14 @@ export class WhatsAppBotManager {
             if (ok) {
               return shouldConfirmRedirect ? privateSuccessMsg : null;
             }
+          }
+        }
+
+        // 0.5) If background media decryption for quoted stanzaId is currently in flight, wait briefly for it
+        if (ctx?.stanzaId) {
+          const inFlightMedia = this.pendingMediaTasks.get(ctx.stanzaId);
+          if (inFlightMedia) {
+            await Promise.race([inFlightMedia, new Promise((r) => setTimeout(r, 4500))]);
           }
         }
 
@@ -4404,6 +4554,12 @@ export class WhatsAppBotManager {
         let sourceKind: 'image' | 'video' | 'sticker' | null = null;
 
         // 1) Check already-cached media vault for the replied message
+        if (ctx?.stanzaId) {
+          const inFlightMedia = this.pendingMediaTasks.get(ctx.stanzaId);
+          if (inFlightMedia) {
+            await Promise.race([inFlightMedia, new Promise((r) => setTimeout(r, 4500))]);
+          }
+        }
         if (ctx?.stanzaId && this.mediaVault.has(ctx.stanzaId)) {
           const cached = this.mediaVault.get(ctx.stanzaId)!;
           if (cached.kind === 'image' || cached.kind === 'video' || cached.kind === 'sticker') {

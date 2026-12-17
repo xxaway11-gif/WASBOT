@@ -190,8 +190,13 @@ export function revokeBearerToken(authHeader: string | undefined): void {
   if (token) activeSessions.delete(token);
 }
 
+let customCommandsCache: CustomCommandItem[] | null = null;
+
 export function listCustomCommands(): CustomCommandItem[] {
-  return readJsonFile<CustomCommandItem[]>(CUSTOM_CMDS_FILE, []);
+  if (customCommandsCache === null) {
+    customCommandsCache = readJsonFile<CustomCommandItem[]>(CUSTOM_CMDS_FILE, []);
+  }
+  return customCommandsCache;
 }
 
 export function upsertCustomCommand(input: {
@@ -224,6 +229,7 @@ export function upsertCustomCommand(input: {
     },
     ...current,
   ].slice(0, 250);
+  customCommandsCache = next;
   writeJsonFile(CUSTOM_CMDS_FILE, next);
   return next;
 }
@@ -235,6 +241,7 @@ export function removeCustomCommand(rawTrigger: string): { removed: boolean; com
   if (next.length === current.length) {
     return { removed: false, commands: current };
   }
+  customCommandsCache = next;
   writeJsonFile(CUSTOM_CMDS_FILE, next);
   return { removed: true, commands: next };
 }
