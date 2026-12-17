@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { RpgSceneKind, RpgViewMode, RpgVisualScene } from './rpgBoardRenderer.ts';
 
 // ═══════════════════════════════ PATHS ═══════════════════════════════
 const customAuthDir = (process.env.WA_AUTH_DIR || '').trim();
@@ -124,6 +125,7 @@ export interface RpgPlayer {
   aWins: number;
   ach: string[];
   title: string | null;
+  viewMode?: RpgViewMode;
   [extra: string]: unknown;
 }
 
@@ -179,6 +181,7 @@ export interface RpgResult {
   mentions?: string[];
   noFooter?: boolean;
   buttons?: boolean;
+  visual?: RpgVisualScene;
 }
 
 export interface RpgContext {
@@ -820,6 +823,7 @@ function newPlayer(key: string, jid: string, name?: string | null): RpgPlayer {
     aWins: 0,
     ach: [],
     title: null,
+    viewMode: '3d',
   };
 }
 
@@ -927,6 +931,7 @@ function fixPlayer(p: RpgPlayer): RpgPlayer {
   p.name = cleanName(p.name);
   p.jid = typeof p.jid === 'string' ? p.jid.slice(0, 80) : '';
   p.created = toInt(p.created, 0, TIME_CAP, now());
+  p.viewMode = p.viewMode === '2d' || p.viewMode === 'text' ? p.viewMode : '3d';
   return p;
 }
 
@@ -1177,6 +1182,48 @@ const hpLine = (p: RpgPlayer) => {
 const prefixOf = (m: RpgMessageContext) =>
   typeof m.prefix === 'string' && /^[^\w\s]{1,2}$/u.test(m.prefix) ? m.prefix : '.';
 
+function buildScene(
+  p: RpgPlayer,
+  t: number,
+  kind: RpgSceneKind,
+  title: string,
+  extra: Partial<RpgVisualScene> = {}
+): RpgVisualScene | undefined {
+  if (p.viewMode === 'text') return undefined;
+  const s = statsOf(p);
+  const boss = getBoss(p.boss);
+  const bk = bankInfo(p, t);
+  const mode: '3d' | '2d' = p.viewMode === '2d' ? '2d' : '3d';
+  return {
+    kind,
+    viewMode: mode,
+    title,
+    playerName: displayName(p),
+    level: s.lv,
+    xp: p.xp,
+    nextXp: xpFor(s.lv + 1),
+    hp: p.hp,
+    maxHp: s.maxhp,
+    money: p.money,
+    bank: bk.total,
+    atk: s.atk,
+    def: s.def,
+    hit: s.hit,
+    bossNum: boss.n,
+    bossName: boss.name,
+    bossHp: p.bossHp,
+    bossMaxHp: boss.hp,
+    bossDmg: boss.dmg,
+    petName: s.pet ? `${s.pet.icon} ${s.pet.name}` : null,
+    weaponsOwned: p.owned.length,
+    weaponsTotal: WEAPONS.length,
+    upgrades: p.upgrades,
+    cardsUnique: Object.keys(p.cards).length,
+    cardsTotal: CARDS.length,
+    ...extra,
+  };
+}
+
 // ═══════════════════════════ COMMANDS ═══════════════════════════
 const questsDone = (p: RpgPlayer) => QL.reduce((n, L) => n + (p.qd[L.key] || 0), 0);
 
@@ -1303,9 +1350,23 @@ function cmdProfile(ctx: RpgContext, withMenu: boolean, rawText?: string): RpgRe
         '',
         '🏆 *RANKING*',
         c('lb', 'top 10 richest (wallet + bank), permanent  _(also: top, leaderboard)_'),
+        '',
+        '🎮 *GRAPHICS MODE*',
+        c('3d', '3D Isometric Arena & Boss visuals (default)'),
+        c('2d', '2D Classic Tilemap & Sprite visuals'),
+        c('view <3d|2d|text>', 'switch graphics or text-only mode'),
       ]);
   }
-  return out(body, other ? undefined : { noFooter: true });
+  const visual = buildScene(
+    p,
+    t,
+    withMenu ? 'menu' : 'profile',
+    withMenu ? 'RPG WORLD MENU' : 'HERO PROFILE',
+    {
+      banner: `${P}rpg 1-10 · ${P}rpg ${p.viewMode === '2d' ? '3d' : '2d'} to switch graphics`,
+    }
+  );
+  return out(body, { ...(other ? {} : { noFooter: true }), visual });
 }
 
 function cmdHunt(ctx: RpgContext): RpgResult {
@@ -1352,8 +1413,10 @@ function cmdHunt(ctx: RpgContext): RpgResult {
   if (lv.after > lv.before) lines.push(`🎉 *LEVEL UP!* Lv *${lv.after}* • Max HP *${maxHpOf(p)}*`);
   if (boosted) lines.push(`🧪 Elixir: double pay! (${p.buffHunt} left)`);
   lines.push(`⏳ Next hunt in *${fmtTime(cdMs)}*`);
+  let goldenEv: string | undefined;
   if (rand() < CFG.golden.chance) {
     const gname = `Golden ${name}`;
+    goldenEv = gname;
     for (const [k, v] of golden) if (v.until < t) golden.delete(k);
     golden.set(ctx.m.jid, { until: t + CFG.golden.window, hit: new Set(), animal: gname });
     lines.push(
@@ -1362,7 +1425,20 @@ function cmdHunt(ctx: RpgContext): RpgResult {
       `👊 Everyone type *${ctx.P}rpg hit* within *${CFG.golden.window / SEC}s* → +$${CFG.golden.reward} each!`
     );
   }
-  return out(box('🏹 *HUNT*', lines));
+  return out(box('🏹 *HUNT*', lines), {
+    visual: buildScene(p, t, 'hunt', 'WILDERNESS HUNT', {
+      huntPrey: name,
+      huntGain: gain,
+      huntXp: xpGain,
+      huntCount: p.huntsToday,
+      huntLimit: CFG.hunt.dailyLimit,
+      goldenEvent: goldenEv,
+      accent: goldenEv ? '#fbbf24' : '#10b981',
+      banner: goldenEv
+        ? `GOLDEN ${name.toUpperCase()}! Type ${ctx.P}rpg hit now!`
+        : `Captured ${name} (+$${gain}, +${xpGain} XP) · Cooldown ${fmtTime(cdMs)}`,
+    }),
+  });
 }
 
 function cmdDaily(ctx: RpgContext): RpgResult {
@@ -1378,7 +1454,19 @@ function cmdDaily(ctx: RpgContext): RpgResult {
       `💰 *+$${CFG.daily.reward}*`,
       `🏦 Balance: *$${fmt(p.money)}*`,
       '⏳ Next reward in *24h*',
-    ])
+    ]),
+    {
+      visual: buildScene(p, t, 'status', 'DAILY REWARD', {
+        subtitle: `Claimed +$${CFG.daily.reward}!`,
+        accent: '#10b981',
+        statusLines: [
+          `Reward Collected: +$${CFG.daily.reward}`,
+          `Wallet Balance: $${fmt(p.money)}`,
+          `Total Dailies Claimed: ${p.dailies}`,
+          'Next Reward Ready In: 24 Hours',
+        ],
+      }),
+    }
   );
 }
 
@@ -1407,14 +1495,29 @@ function cmdStory(ctx: RpgContext): RpgResult {
       verdict,
       '',
       `⏭️ Next: ${nx.icon} ${nx.name} — HP ${fmt(nx.hp)} • DMG ${nx.dmg}`,
-    ])
+    ]),
+    {
+      visual: buildScene(p, ctx.t, 'story', 'STORY MODE', {
+        subtitle: verdict,
+        accent: '#f59e0b',
+        banner: `Boss #${b.n} ${b.name} · Reward $${fmt(b.reward)} · Type ${ctx.P}rpg fight`,
+      }),
+    }
   );
 }
 
 function cmdFight(ctx: RpgContext): RpgResult {
   const { p, t, P } = ctx;
   const s = statsOf(p);
-  if (p.hp <= 0) return out(box('💀 *YOU ARE DEAD*', ['You cannot fight right now.', `Use *${P}rpg heal* to revive.`]));
+  if (p.hp <= 0) {
+    return out(box('💀 *YOU ARE DEAD*', ['You cannot fight right now.', `Use *${P}rpg heal* to revive.`]), {
+      visual: buildScene(p, t, 'fight', 'BOSS ARENA', {
+        fightOutcome: 'dead',
+        subtitle: `You fell in battle — use ${P}rpg heal to revive`,
+        accent: '#ef4444',
+      }),
+    });
+  }
   const left = cdLeft(p, 'fight', t, CFG.fight.cdMax * SEC);
   if (left) return cool('⚔️', 'BOSS FIGHT', left);
   const boss = getBoss(p.boss);
@@ -1426,10 +1529,11 @@ function cmdFight(ctx: RpgContext): RpgResult {
   const mine = s.atk + CFG.baseHit;
   const lines = [`${boss.icon} *${boss.name}*  (Boss #${boss.n})`, `🗡️ You hit for *${mine}*`];
   let petHit = 0;
+  let petCrit = false;
   if (s.pet) {
-    const crit = rand() < CFG.pet.crit;
-    petHit = s.pet.dmg * (crit ? 2 : 1);
-    lines.push(`${s.pet.icon} ${s.pet.name} ${crit ? '*CRITS*' : 'strikes'} for *${petHit}*`);
+    petCrit = rand() < CFG.pet.crit;
+    petHit = s.pet.dmg * (petCrit ? 2 : 1);
+    lines.push(`${s.pet.icon} ${s.pet.name} ${petCrit ? '*CRITS*' : 'strikes'} for *${petHit}*`);
   }
   p.bossHp -= mine + petHit;
   if (p.bossHp <= 0) {
@@ -1451,11 +1555,24 @@ function cmdFight(ctx: RpgContext): RpgResult {
     );
     if (lv.after > lv.before) lines.push(`🎉 *LEVEL UP!* Lv *${lv.after}* • Max HP *${maxHpOf(p)}*`);
     lines.push(`⏭️ Next: ${nb.icon} *${nb.name}* — HP ${fmt(nb.hp)} • DMG ${nb.dmg}`, `⏳ Next fight in *${fmtTime(cdMs)}*`);
-    return out(box('⚔️ *BOSS FIGHT*', lines));
+    return out(box('⚔️ *BOSS FIGHT*', lines), {
+      visual: buildScene(p, t, 'fight', 'BOSS VICTORY', {
+        fightOutcome: 'victory',
+        fightPlayerDmg: mine,
+        fightPetDmg: petHit,
+        fightPetCrit: petCrit,
+        cardDropName: card.name,
+        cardDropTier: CARD_TIERS[card.tier].name.toUpperCase(),
+        accent: '#10b981',
+        banner: `Defeated ${boss.name}! +$${fmt(boss.reward)} & +${xpGain} XP`,
+      }),
+    });
   }
   lines.push(`❤️ Boss HP: *${fmt(p.bossHp)}/${fmt(boss.hp)}*  ${bar(p.bossHp, boss.hp)}`);
+  let guarded = false;
   if (s.pet && rand() < Math.min(CFG.pet.guardMax, tierOf(p) * CFG.pet.guardPerTier)) {
     bossHit = Math.max(1, Math.ceil(bossHit / 2));
+    guarded = true;
     lines.push(`🛡️ ${s.pet.name} blocked half the damage!`);
   }
   p.hp -= bossHit;
@@ -1464,11 +1581,34 @@ function cmdFight(ctx: RpgContext): RpgResult {
     p.hp = 0;
     p.bossHp = boss.hp;
     lines.push('💀 *YOU DIED!*', '🩹 The boss regenerated to full HP', `Use *${P}rpg heal* to revive.`);
-    return out(box('⚔️ *BOSS FIGHT*', lines));
+    return out(box('⚔️ *BOSS FIGHT*', lines), {
+      visual: buildScene(p, t, 'fight', 'DEFEATED IN BATTLE', {
+        fightOutcome: 'defeat',
+        fightPlayerDmg: mine,
+        fightPetDmg: petHit,
+        fightPetCrit: petCrit,
+        fightBossDmg: bossHit,
+        fightGuarded: guarded,
+        subtitle: `Killed by ${boss.name} — type ${P}rpg heal to revive`,
+        accent: '#ef4444',
+      }),
+    });
   }
   lines.push(`⏳ Next fight in *${fmtTime(cdMs)}*`);
   if (p.hp <= bossHit) lines.push(`⚠️ *Low HP!* The next hit can kill you — *${P}rpg heal*`);
-  return out(box('⚔️ *BOSS FIGHT*', lines));
+  return out(box('⚔️ *BOSS FIGHT*', lines), {
+    visual: buildScene(p, t, 'fight', 'BOSS ARENA', {
+      fightOutcome: 'hit',
+      fightPlayerDmg: mine,
+      fightPetDmg: petHit,
+      fightPetCrit: petCrit,
+      fightBossDmg: bossHit,
+      fightGuarded: guarded,
+      subtitle: `${boss.name} has ${fmt(p.bossHp)}/${fmt(boss.hp)} HP left`,
+      accent: '#f59e0b',
+      banner: `Cooldown ${fmtTime(cdMs)} · ${p.hp <= bossHit ? `LOW HP! Type ${P}rpg heal` : `Type ${P}rpg fight again soon`}`,
+    }),
+  });
 }
 
 function cmdHeal(ctx: RpgContext): RpgResult {
@@ -1486,12 +1626,24 @@ function cmdHeal(ctx: RpgContext): RpgResult {
       `❤️ ${was} → *${mh}*`,
       fee ? `💸 Fee: *$${fee}*` : `🆓 Free — you have under $${CFG.heal.fee}`,
       `💰 Balance: *$${fmt(p.money)}*`,
-    ])
+    ]),
+    {
+      visual: buildScene(p, ctx.t, 'status', 'SANCTUARY HEAL', {
+        subtitle: was <= 0 ? 'Hero Revived!' : 'Full Health Restored!',
+        accent: '#ec4899',
+        statusLines: [
+          `HP Restored: ${was} -> ${mh}`,
+          fee ? `Healer Fee: $${fee}` : `Free Heal (Wallet under $${CFG.heal.fee})`,
+          `Wallet Balance: $${fmt(p.money)}`,
+          `Ready to Fight Boss #${p.boss}!`,
+        ],
+      }),
+    }
   );
 }
 
 function cmdShop(ctx: RpgContext): RpgResult {
-  const { p, P } = ctx;
+  const { p, P, t } = ctx;
   const curPet = PETS.findIndex((x) => x.id === p.pet);
   const U = CFG.upgrade;
   const lines = ['⚔️ *WEAPONS*  _(buy once, ATK stacks)_'];
@@ -1509,7 +1661,27 @@ function cmdShop(ctx: RpgContext): RpgResult {
     `💰 You have: *$${fmt(p.money)}*`,
     `🛒 *${P}rpg buy <id>*`
   );
-  return out(box('🛒 *SHOP*', lines));
+  const nextWeapons = WEAPONS.filter((w) => !p.owned.includes(w.id)).slice(0, 4).map((w) => ({
+    id: w.id,
+    label: w.name,
+    price: w.price,
+    owned: false,
+    badge: `+${fmt(w.atk)} ATK`,
+  }));
+  const nextPets = PETS.slice(Math.max(0, curPet), Math.max(0, curPet) + 4).map((pt, i) => ({
+    id: pt.id,
+    label: pt.name,
+    price: pt.price,
+    owned: i === 0 && curPet >= 0,
+    badge: `+${pt.dmg} DMG`,
+  }));
+  return out(box('🛒 *SHOP*', lines), {
+    visual: buildScene(p, t, 'shop', 'ARMORY & PET SHOP', {
+      shopItems: [...nextWeapons, ...nextPets].slice(0, 8),
+      accent: '#f59e0b',
+      banner: `Buy with ${P}rpg buy <id> · Daily deals: ${P}rpg deals`,
+    }),
+  });
 }
 
 function cmdDeals(ctx: RpgContext): RpgResult {
@@ -1519,15 +1691,29 @@ function cmdDeals(ctx: RpgContext): RpgResult {
   const resetIn = Date.parse(`${day}T00:00:00Z`) + DAY - t;
   const dealsLeft = db.deals?.left || {};
   const lines = [`🔄 New deals in *${fmtTime(resetIn)}*  •  1 of each per player`, ''];
+  const shopItems: Array<{ id: string; label: string; price: number; owned?: boolean; badge?: string }> = [];
   for (const d of DEAL_POOL) {
     if (!has(dealsLeft, d.id)) continue;
     const left = dealsLeft[d.id];
     lines.push(
       `${d.icon} *${d.id}* — $${fmt(d.price)} • ${d.desc} • ${left > 0 ? `${left} left` : '*SOLD OUT*'}${bought.includes(d.id) ? ' ✅ bought' : ''}`
     );
+    shopItems.push({
+      id: d.id,
+      label: d.name,
+      price: d.price,
+      owned: bought.includes(d.id),
+      badge: left > 0 ? `${left} left` : 'SOLD OUT',
+    });
   }
   lines.push('', `💰 You have: *$${fmt(p.money)}*`, `🛒 *${P}rpg buy <id>*`);
-  return out(box('🎁 *DAILY DEALS*', lines));
+  return out(box('🎁 *DAILY DEALS*', lines), {
+    visual: buildScene(p, t, 'deals', 'DAILY LIMITED DEALS', {
+      shopItems,
+      accent: '#a855f7',
+      banner: `Resets in ${fmtTime(resetIn)} · Buy with ${P}rpg buy <id>`,
+    }),
+  });
 }
 
 function buyDeal(ctx: RpgContext, d: (typeof DEAL_POOL)[number]): RpgResult {
@@ -1595,7 +1781,19 @@ function cmdBuy(ctx: RpgContext, args: string[]): RpgResult {
         `⚔️ ATK +${w.atk} → *${s.atk}*`,
         `💥 Hit now: *${s.hit}*`,
         `💰 Balance: *$${fmt(p.money)}*`,
-      ])
+      ]),
+      {
+        visual: buildScene(p, ctx.t, 'status', 'WEAPON EQUIPPED', {
+          subtitle: `${w.name} (+${fmt(w.atk)} ATK)`,
+          accent: '#f59e0b',
+          statusLines: [
+            `Purchased: ${w.name} ($${fmt(w.price)})`,
+            `Attack Power: ${s.atk}`,
+            `Hit Damage: ${s.hit}`,
+            `Wallet Balance: $${fmt(p.money)}`,
+          ],
+        }),
+      }
     );
   }
   const pet = PETS.find((x) => x.id === id);
@@ -1622,7 +1820,19 @@ function cmdBuy(ctx: RpgContext, args: string[]): RpgResult {
         `💰 +$${pet.bonus} per hunt`,
         `💥 +${pet.dmg} fight damage`,
         `🏦 Balance: *$${fmt(p.money)}*`,
-      ])
+      ]),
+      {
+        visual: buildScene(p, ctx.t, 'status', 'PET ADOPTED', {
+          subtitle: `${pet.name} Companion Joined!`,
+          accent: '#10b981',
+          statusLines: [
+            `Adopted: ${pet.name} ($${fmt(pet.price)})`,
+            `Hunt Bonus: +$${pet.bonus}/hunt`,
+            `Battle Damage: +${pet.dmg} DMG`,
+            `Wallet Balance: $${fmt(p.money)}`,
+          ],
+        }),
+      }
     );
   }
   const deal = DEAL_POOL.find((x) => x.id === id);
@@ -1650,7 +1860,19 @@ function cmdUpgrade(ctx: RpgContext): RpgResult {
       `💸 Paid: *$${fmt(cost)}*`,
       `💰 Balance: *$${fmt(p.money)}*`,
       `🔜 Next upgrade: *$${fmt(U.base + p.upgrades * U.step)}*`,
-    ])
+    ]),
+    {
+      visual: buildScene(p, ctx.t, 'status', `FORGE UPGRADE #${p.upgrades}`, {
+        subtitle: `+${U.atk} ATK · +${U.def} DEF · +${U.hp} MAX HP`,
+        accent: '#38bdf8',
+        statusLines: [
+          `Upgrade #${p.upgrades} Complete ($${fmt(cost)})`,
+          `ATK: ${s.atk}   DEF: ${s.def}   Max HP: ${s.maxhp}`,
+          `Wallet Balance: $${fmt(p.money)}`,
+          `Next Upgrade Cost: $${fmt(U.base + p.upgrades * U.step)}`,
+        ],
+      }),
+    }
   );
 }
 
@@ -1686,8 +1908,9 @@ function cmdGamble(ctx: RpgContext, args: string[]): RpgResult {
   p.cd.gamble = t + g.cd;
   ctx.dirty = true;
   const lines = [`💵 Bet: *$${fmt(bet)}*`, `🎯 Rate: *${rate}%*`, `🎲 Roll: *${shown}*`];
+  let prize = 0;
   if (win) {
-    const prize = Math.floor(bet * g.winMult + 1e-9);
+    prize = Math.floor(bet * g.winMult + 1e-9);
     addMoney(p, prize);
     p.gWins += 1;
     p.gPlays += 1;
@@ -1700,7 +1923,17 @@ function cmdGamble(ctx: RpgContext, args: string[]): RpgResult {
     lines.push('❌ *YOU LOSE!*  (roll > rate)', `💸 *-$${fmt(bet)}*`);
   }
   lines.push(`🏦 Balance: *$${fmt(p.money)}*`, `⏳ Next gamble in *${fmtTime(g.cd)}*`);
-  return out(box('🎰 *GAMBLE*', lines));
+  return out(box('🎰 *GAMBLE*', lines), {
+    visual: buildScene(p, t, 'gamble', 'RPG CASINO', {
+      gambleBet: bet,
+      gambleRate: rate,
+      gambleRoll: shown,
+      gambleWin: win,
+      gamblePrize: prize,
+      accent: win ? '#10b981' : '#f43f5e',
+      banner: win ? `Won +$${fmt(prize)}! Next bet in ${fmtTime(g.cd)}` : `Lost -$${fmt(bet)} · Next bet in ${fmtTime(g.cd)}`,
+    }),
+  });
 }
 
 function getTargetKey(m: RpgMessageContext, text?: string): string {
@@ -1836,7 +2069,19 @@ function cmdAttack(ctx: RpgContext, rawText: string): RpgResult {
     ];
     if (bounty) lines.push(`🎯 *BOUNTY CLAIMED!* +*$${fmt(bounty)}*`);
     lines.push(`🏦 Balance: *$${fmt(p.money)}*`, `⏳ Hit @${tkey} again in *${fmtTime(cdMs)}*  (others: now)`);
-    return out(box(head, lines), { mentions: [tjid] });
+    return out(box(head, lines), {
+      mentions: [tjid],
+      visual: buildScene(p, t, 'attack', 'PVP DUEL', {
+        pvpTargetName: displayName(tgt),
+        pvpYourPower: powA,
+        pvpTargetPower: powD,
+        pvpChance: Math.round(chance * 100),
+        pvpWin: true,
+        pvpLoot: amount,
+        accent: '#10b981',
+        banner: `Beat ${displayName(tgt)} and took $${fmt(amount)}!`,
+      }),
+    });
   }
 
   return out(
@@ -1847,7 +2092,19 @@ function cmdAttack(ctx: RpgContext, rawText: string): RpgResult {
       `🏦 Balance: *$${fmt(p.money)}*`,
       `⏳ Hit @${tkey} again in *${fmtTime(cdMs)}*  (others: now)`,
     ]),
-    { mentions: [tjid] }
+    {
+      mentions: [tjid],
+      visual: buildScene(p, t, 'attack', 'PVP DUEL', {
+        pvpTargetName: displayName(tgt),
+        pvpYourPower: powA,
+        pvpTargetPower: powD,
+        pvpChance: Math.round(chance * 100),
+        pvpWin: false,
+        pvpLoot: amount,
+        accent: '#f43f5e',
+        banner: `${displayName(tgt)} defended and took $${fmt(amount)}!`,
+      }),
+    }
   );
 }
 
@@ -2151,7 +2408,27 @@ function cmdCollection(ctx: RpgContext, args: string[], rawText: string): RpgRes
     lines.push('', 'No cards yet — beat a boss to get one!');
   }
   lines.push('', `Tier list: *${P}rpg collection <common|uncommon|rare|epic|legendary|mythic|god>*`);
-  return out(box(`🃏 *${owner.toUpperCase()} COLLECTION*`, lines));
+  const tierColors = ['#94a3b8', '#34d399', '#38bdf8', '#c084fc', '#fbbf24', '#f43f5e', '#22d3ee'];
+  return out(box(`🃏 *${owner.toUpperCase()} COLLECTION*`, lines), {
+    visual: buildScene(ctx.p, ctx.t, 'collection', 'CARD COLLECTION', {
+      cardTiers: CARD_TIERS.map((T, i) => {
+        const tierCards = CARDS.filter((c) => c.tier === i);
+        return {
+          name: T.name,
+          count: tierCards.filter((c) => own[c.id]).length,
+          total: tierCards.length,
+          color: tierColors[i] || '#94a3b8',
+        };
+      }),
+      cardBest: best.map((c) => ({
+        name: c.name,
+        tier: CARD_TIERS[c.tier].name,
+        qty: own[c.id] || 1,
+      })),
+      accent: '#c084fc',
+      banner: `${uniq}/${CARDS.length} unique cards · Score ${fmt(score)}`,
+    }),
+  });
 }
 
 function parseItem(tok?: string): ItemRef | null {
@@ -2419,7 +2696,18 @@ function cmdLottery(ctx: RpgContext, args: string[]): RpgResult {
     `🎫 Join: *${P}rpg lottery join*  ($${C.ticket})`,
   ];
   if (L.last) lines.push('', `🏆 Last winner: *${L.last.name}* — $${fmt(L.last.prize)}  (${L.last.n} players)`);
-  return out(box(head, lines));
+  return out(box(head, lines), {
+    visual: buildScene(p, t, 'lottery', 'GRAND LOTTERY', {
+      subtitle: `Draw in ${fmtTime(L.endsAt - t)}`,
+      accent: '#fbbf24',
+      statusLines: [
+        `Prize Pot: $${fmt(prize(L.entries.length))} (+${Math.round(C.bonus * 100)}% bonus)`,
+        `Players Entered: ${L.entries.length} ${L.entries.includes(key) ? '(YOU ARE IN)' : ''}`,
+        `Ticket Price: $${C.ticket} (.rpg lottery join)`,
+        L.last ? `Last Winner: ${L.last.name} — $${fmt(L.last.prize)}` : 'Be the first winner!',
+      ],
+    }),
+  });
 }
 
 function bankInfo(p: RpgPlayer, t: number) {
@@ -2505,7 +2793,22 @@ function cmdBank(ctx: RpgContext, args: string[]): RpgResult {
     `${Math.round(B.rate * 100)}% per day • 24h lock • max $${fmt(B.maxDeposit)}`,
     '🛡️ Bank money cannot be robbed',
   ];
-  return out(box(head, lines));
+  return out(box(head, lines), {
+    visual: buildScene(p, t, 'bank', 'ROYAL RPG VAULT', {
+      subtitle: info.unlockIn > 0 ? `Locked (${fmtTime(info.unlockIn)})` : 'Unlocked Vault',
+      accent: '#22d3ee',
+      statusLines: [
+        `Principal Stored: $${fmt(info.principal)}`,
+        `Interest Earned (${info.days}d @ ${Math.round(B.rate * 100)}%/d): $${fmt(info.interest)}`,
+        `Total Vault Value: $${fmt(info.total)}`,
+        info.principal
+          ? info.unlockIn > 0
+            ? `Lock Remaining: ${fmtTime(info.unlockIn)}`
+            : 'Status: Unlocked (.rpg bank withdraw <amt|all>)'
+          : `Use ${P}rpg bank deposit <amt> (robbery-proof!)`,
+      ],
+    }),
+  });
 }
 
 function cmdDebug(ctx: RpgContext, rawText: string): RpgResult {
@@ -2565,7 +2868,20 @@ function cmdLb(ctx: RpgContext): RpgResult {
     me >= 0 ? `📍 Your rank: *#${me + 1}* of ${list.length}` : '📍 Earn some money to get ranked!',
     '💼 Wallet + bank  •  ♾️ Permanent — never resets'
   );
-  return out(box('🏆 *LEADERBOARD — TOP 10*', lines));
+  return out(box('🏆 *LEADERBOARD — TOP 10*', lines), {
+    visual: buildScene(ctx.p, ctx.t, 'lb', 'LEADERBOARD', {
+      lbRows: list.slice(0, 8).map((x, idx) => ({
+        rank: idx + 1,
+        name: displayName(x.p),
+        worth: worth(x.p),
+        lv: statsOf(x.p).lv,
+        boss: x.p.boss,
+        isSelf: x.k === ctx.key,
+      })),
+      accent: '#fbbf24',
+      banner: me >= 0 ? `Your Rank: #${me + 1} of ${list.length} players` : 'Earn money to climb the rankings!',
+    }),
+  });
 }
 
 function cmdHelp(ctx: RpgContext): RpgResult {
@@ -2592,9 +2908,54 @@ function cmdHelp(ctx: RpgContext): RpgResult {
       `*${P}rpg lottery join* — $${CFG.lottery.ticket}, one winner takes the pot +10%`,
       `*${P}rpg quests* / *claim* / *achievements* / *titles* — progression`,
       `*${P}rpg lb* — top 10 richest`,
+      `*${P}rpg 3d* / *${P}rpg 2d* / *${P}rpg view text* — switch 3D, 2D, or text-only graphics`,
       '',
       '💀 Die → boss regenerates. Heal before the boss can one-shot you!',
     ])
+  );
+}
+
+function cmdViewMode(ctx: RpgContext, targetMode: RpgViewMode | undefined, args: string[]): RpgResult {
+  const { p, t, P } = ctx;
+  const candidate = (targetMode || String(args[0] || '').toLowerCase()) as RpgViewMode;
+  if (candidate === '3d' || candidate === '2d' || candidate === 'text') {
+    p.viewMode = candidate;
+    ctx.dirty = true;
+    const label =
+      candidate === '3d'
+        ? '3D Isometric Arena & Boss visuals'
+        : candidate === '2d'
+        ? '2D Classic Tilemap & Sprite visuals'
+        : 'Text-only RPG mode';
+    return out(
+      box('🎮 *RPG GRAPHICS MODE*', [
+        `✅ Switched to *${candidate.toUpperCase()}* (${label})`,
+        `Try *${P}rpg menu*, *${P}rpg fight*, or *${P}rpg hunt* now!`,
+      ]),
+      {
+        visual:
+          candidate === 'text'
+            ? undefined
+            : buildScene(p, t, 'profile', `${candidate.toUpperCase()} GRAPHICS ACTIVE`, {
+                banner: `RPG graphics switched to ${candidate.toUpperCase()} mode!`,
+                accent: candidate === '2d' ? '#34d399' : '#38bdf8',
+              }),
+      }
+    );
+  }
+  const cur = p.viewMode || '3d';
+  return out(
+    box('🎮 *RPG GRAPHICS MODE*', [
+      `Current graphics mode: *${cur.toUpperCase()}*`,
+      `• *${P}rpg 3d* — 3D Isometric Dungeon & Arena`,
+      `• *${P}rpg 2d* — 2D Top-Down Tilemap & Sprites`,
+      `• *${P}rpg view text* — Fast text boxes only`,
+    ]),
+    {
+      visual: buildScene(p, t, 'profile', `CURRENT: ${cur.toUpperCase()}`, {
+        banner: `Use ${P}rpg 3d or ${P}rpg 2d anytime to switch views`,
+      }),
+    }
   );
 }
 
@@ -2953,6 +3314,17 @@ export function executeRpgCommand(input: RpgExecInput): RpgResult | null {
       case 'titles':
         res = cmdTitle(ctx, args);
         break;
+      case '3d':
+        res = cmdViewMode(ctx, '3d', args);
+        break;
+      case '2d':
+        res = cmdViewMode(ctx, '2d', args);
+        break;
+      case 'view':
+      case 'mode':
+      case 'graphics':
+        res = cmdViewMode(ctx, undefined, args);
+        break;
       case 'help':
         res = cmdHelp(ctx);
         break;
@@ -2987,6 +3359,7 @@ export function executeRpgCommand(input: RpgExecInput): RpgResult | null {
     mentions: res.mentions,
     noFooter: res.noFooter,
     buttons: res.buttons,
+    visual: res.visual,
   };
 }
 
